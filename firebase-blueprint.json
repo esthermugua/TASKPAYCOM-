@@ -1,0 +1,608 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Central TASKPAYCOM account registry keyed by Firebase UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "preferredName": { "type": "string", "minLength": 0, "maxLength": 60 },
+        "handle": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "photoURL": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "gender": { "type": "string", "minLength": 0, "maxLength": 30 },
+        "role": { "type": "string", "enum": ["client", "staff", "admin", "super_admin"] },
+        "department": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "position": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "permissions": { "type": "array" },
+        "status": { "type": "string", "enum": ["active", "pending", "suspended", "disabled"] },
+        "emailVerified": { "type": "boolean" },
+        "onboardingComplete": { "type": "boolean" },
+        "onboardingStep": { "type": "number" },
+        "tier": { "type": "string", "enum": ["starter", "growth", "pro"] },
+        "currency": { "type": "string", "enum": ["USD", "NGN", "KES", "GHS"] },
+        "country": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "county": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "city": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "locationType": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "accountType": { "type": "string", "enum": ["individual", "business"] },
+        "occupation": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "joinReason": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "preferredContact": { "type": "string", "minLength": 0, "maxLength": 30 },
+        "businessName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "businessCategory": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "businessLocation": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "businessWebsite": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "businessRegNumber": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "staffIdNumber": { "type": "string", "minLength": 0, "maxLength": 60 },
+        "adminIdNumber": { "type": "string", "minLength": 0, "maxLength": 60 },
+        "termsAccepted": { "type": "boolean" },
+        "privacyAccepted": { "type": "boolean" },
+        "termsAcceptedAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "privacyAcceptedAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "termsVersion": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "privacyVersion": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "accuracyConfirmed": { "type": "boolean" },
+        "accuracyConfirmedAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "walletBalance": { "type": "number" },
+        "pendingBalance": { "type": "number" },
+        "totalEarned": { "type": "number" },
+        "totalWithdrawn": { "type": "number" },
+        "videosWatchedToday": { "type": "number" },
+        "lastWatchDate": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "lastInviteId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "clientId": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected", "changes_requested"] },
+        "statusReason": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "restrictions": { "type": "array" },
+        "membershipStatus": { "type": "string", "enum": ["active", "pending", "suspended", "cancelled", "expired"] },
+        "membershipStartedAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "membershipExpiresAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "registrationMethod": { "type": "string", "enum": ["google", "password", "unknown"] },
+        "phoneVerified": { "type": "boolean" },
+        "outstandingFeeUsd": { "type": "number" },
+        "activationPaid": { "type": "boolean" },
+        "reviewNotes": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "lastActivityAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "status", "onboardingComplete", "tier", "currency", "walletBalance", "pendingBalance", "totalEarned", "totalWithdrawn", "videosWatchedToday", "lastWatchDate", "createdAt", "updatedAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Isolated PII and payout banking details readable only by owner or Super Admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "minLength": 0, "maxLength": 30 },
+        "altPhone": { "type": "string", "minLength": 0, "maxLength": 30 },
+        "postalAddress": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "businessPhone": { "type": "string", "minLength": 0, "maxLength": 30 },
+        "businessEmail": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "payoutMethod": { "type": "string", "enum": ["bank", "mobile_money"] },
+        "bankName": { "type": "string", "minLength": 0, "maxLength": 100 },
+        "accountName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "accountNumber": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "payoutMethod", "updatedAt"]
+    },
+    "RoleInvite": {
+      "title": "RoleInvite",
+      "description": "Authorized Super Admin invitation granting a staff, admin, or super_admin role to a verified email.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["staff", "admin", "super_admin"] },
+        "department": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "position": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "permissions": { "type": "array" },
+        "status": { "type": "string", "enum": ["pending", "claimed", "revoked"] },
+        "invitedBy": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "claimedByUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "role", "department", "permissions", "status", "invitedBy", "createdAt", "updatedAt"]
+    },
+    "AuthLog": {
+      "title": "AuthLog",
+      "description": "Immutable authentication and role recognition log.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["client", "staff", "admin", "super_admin"] },
+        "event": { "type": "string", "enum": ["login", "invite_claimed", "account_created", "access_blocked"] },
+        "detail": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "email", "role", "event", "detail", "createdAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted privileged role record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["staff", "admin", "super_admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "VideoTask": {
+      "title": "VideoTask",
+      "description": "Video campaign available for clients to watch and earn verified rewards.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "brand": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "category": { "type": "string", "enum": ["Fintech", "Commerce", "Wellness", "Mobility"] },
+        "durationSeconds": { "type": "number" },
+        "rewardUsd": { "type": "number" },
+        "thumbnailUrl": { "type": "string", "minLength": 0, "maxLength": 500 },
+        "description": { "type": "string", "minLength": 4, "maxLength": 500 },
+        "active": { "type": "boolean" },
+        "minTier": { "type": "string", "enum": ["starter", "growth", "pro"] },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "brand", "category", "durationSeconds", "rewardUsd", "description", "active", "minTier", "createdBy", "createdAt", "updatedAt"]
+    },
+    "VideoCompletion": {
+      "title": "VideoCompletion",
+      "description": "Proof record that a client completed a video task on a given date.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 180, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "rewardUsd": { "type": "number" },
+        "watchDate": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "watchedSeconds": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "taskId", "taskTitle", "rewardUsd", "watchDate", "watchedSeconds", "createdAt"]
+    },
+    "WalletTransaction": {
+      "title": "WalletTransaction",
+      "description": "Immutable financial ledger entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["reward", "withdrawal", "refund", "subscription", "adjustment", "deposit"] },
+        "direction": { "type": "string", "enum": ["credit", "debit"] },
+        "amountUsd": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "NGN", "KES", "GHS"] },
+        "description": { "type": "string", "minLength": 2, "maxLength": 240 },
+        "reference": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "status": { "type": "string", "enum": ["completed", "pending", "failed", "reversed"] },
+        "actorEmail": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "reason": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "idempotencyKey": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "type", "direction", "amountUsd", "currency", "description", "reference", "status", "createdAt"]
+    },
+    "Withdrawal": {
+      "title": "Withdrawal",
+      "description": "Client payout request reviewed by Finance / Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "amountUsd": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "NGN", "KES", "GHS"] },
+        "method": { "type": "string", "enum": ["bank", "mobile_money"] },
+        "bankName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "accountName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "accountNumber": { "type": "string", "minLength": 4, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["pending", "approved", "processing", "paid", "rejected"] },
+        "reference": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "adminNote": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "processedBy": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userName", "amountUsd", "currency", "method", "bankName", "accountName", "accountNumber", "status", "reference", "createdAt", "updatedAt"]
+    },
+    "SubscriptionPayment": {
+      "title": "SubscriptionPayment",
+      "description": "Paystack subscription payment record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "planTier": { "type": "string", "enum": ["growth", "pro"] },
+        "billingCycle": { "type": "string", "enum": ["monthly", "quarterly"] },
+        "amountUsd": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "NGN", "KES", "GHS"] },
+        "paystackReference": { "type": "string", "minLength": 4, "maxLength": 100 },
+        "status": { "type": "string", "enum": ["pending", "verified", "rejected"] },
+        "adminNote": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userName", "planTier", "billingCycle", "amountUsd", "currency", "paystackReference", "status", "createdAt", "updatedAt"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Client review submitted for moderation and homepage display.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "authorRole": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "rating": { "type": "number" },
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "body": { "type": "string", "minLength": 10, "maxLength": 600 },
+        "status": { "type": "string", "enum": ["pending", "published", "hidden"] },
+        "adminResponse": { "type": "string", "minLength": 0, "maxLength": 600 },
+        "moderationReason": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "moderatedBy": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "authorName", "authorRole", "rating", "title", "body", "status", "createdAt", "updatedAt"]
+    },
+    "Ticket": {
+      "title": "Ticket",
+      "description": "Client complaint or support ticket managed by Staff/Admin/Super Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "category": { "type": "string", "enum": ["payout", "video_task", "subscription", "account", "other"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+        "subject": { "type": "string", "minLength": 4, "maxLength": 140 },
+        "description": { "type": "string", "minLength": 10, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["open", "in_review", "resolved", "closed"] },
+        "adminReply": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "resolvedBy": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "assignedToUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "assignedToName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "assignedDepartment": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "escalated": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userName", "category", "priority", "subject", "description", "status", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable privileged action trail.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "targetType": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 4, "maxLength": 400 },
+        "previousValue": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "newValue": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "reason": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "result": { "type": "string", "enum": ["success", "failed"] },
+        "relatedRecordId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorEmail", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "PlatformConfig": {
+      "title": "PlatformConfig",
+      "description": "Non-sensitive platform configuration flags.",
+      "type": "object",
+      "properties": {
+        "initialized": { "type": "boolean" },
+        "defaultCurrency": { "type": "string", "enum": ["USD", "NGN", "KES", "GHS"] },
+        "minWithdrawalUsd": { "type": "number" },
+        "maintenanceMode": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["initialized", "defaultCurrency", "minWithdrawalUsd", "maintenanceMode", "updatedAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Super Admin configurable fee, registration, withdrawal, and branding settings.",
+      "type": "object",
+      "properties": {
+        "registrationOpen": { "type": "boolean" },
+        "freeRegistration": { "type": "boolean" },
+        "registrationFeeUsd": { "type": "number" },
+        "requirePaymentBeforeTasks": { "type": "boolean" },
+        "minWithdrawalUsd": { "type": "number" },
+        "withdrawalFeePercent": { "type": "number" },
+        "requireWithdrawalApproval": { "type": "boolean" },
+        "growthMonthlyUsd": { "type": "number" },
+        "growthQuarterlyUsd": { "type": "number" },
+        "proMonthlyUsd": { "type": "number" },
+        "proQuarterlyUsd": { "type": "number" },
+        "maintenanceMode": { "type": "boolean" },
+        "brandTagline": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "supportEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "announcement": { "type": "string", "minLength": 0, "maxLength": 240 },
+        "updatedBy": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["registrationOpen", "freeRegistration", "registrationFeeUsd", "requirePaymentBeforeTasks", "minWithdrawalUsd", "withdrawalFeePercent", "requireWithdrawalApproval", "growthMonthlyUsd", "growthQuarterlyUsd", "proMonthlyUsd", "proQuarterlyUsd", "maintenanceMode", "brandTagline", "supportEmail", "updatedBy", "updatedAt"]
+    },
+    "Deposit": {
+      "title": "Deposit",
+      "description": "Client wallet deposit record verified via Paystack or Finance review.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "amountUsd": { "type": "number" },
+        "currency": { "type": "string", "enum": ["USD", "NGN", "KES", "GHS"] },
+        "paystackReference": { "type": "string", "minLength": 4, "maxLength": 100 },
+        "status": { "type": "string", "enum": ["pending", "verified", "rejected"] },
+        "verifiedBy": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "adminNote": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userName", "amountUsd", "currency", "paystackReference", "status", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "User or role-scoped internal and client notification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "targetRole": { "type": "string", "enum": ["user", "all", "client", "staff", "admin"] },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "category": { "type": "string", "enum": ["system", "finance", "task", "support", "security"] },
+        "read": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "targetRole", "title", "message", "category", "read", "createdBy", "createdAt"]
+    },
+    "Username": {
+      "title": "Username",
+      "description": "Uniqueness reservation index mapping lowercase username to Firebase UID.",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-z0-9._\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username", "uid", "createdAt"]
+    },
+    "Mailbox": {
+      "title": "Mailbox",
+      "description": "Connected central or departmental Gmail mailbox metadata (never stores OAuth tokens or secrets).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "description": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "accountType": { "type": "string", "enum": ["central", "departmental"] },
+        "connectionStatus": { "type": "string", "enum": ["connected", "disconnected", "error", "disabled"] },
+        "oauthStatus": { "type": "string", "enum": ["authorized", "needs_reauth", "revoked", "pending"] },
+        "isPrimary": { "type": "boolean" },
+        "isDefaultSender": { "type": "boolean" },
+        "disabled": { "type": "boolean" },
+        "allowAutomatedUse": { "type": "boolean" },
+        "assignedAdmins": { "type": "array" },
+        "assignedStaff": { "type": "array" },
+        "permissionsByUid": { "type": "object" },
+        "signature": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "lastSyncAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "lastHistoryId": { "type": "string", "minLength": 0, "maxLength": 60 },
+        "lastConnectedAt": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "errorStatus": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "unreadCount": { "type": "number" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "displayName", "department", "accountType", "connectionStatus", "oauthStatus", "isPrimary", "isDefaultSender", "disabled", "allowAutomatedUse", "assignedAdmins", "assignedStaff", "permissionsByUid", "signature", "errorStatus", "unreadCount", "createdBy", "createdAt", "updatedAt"]
+    },
+    "EmailTemplate": {
+      "title": "EmailTemplate",
+      "description": "Approved organizational email templates.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "department": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "body": { "type": "string", "minLength": 2, "maxLength": 4000 },
+        "approved": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "department", "category", "subject", "body", "approved", "createdBy", "createdAt", "updatedAt"]
+    },
+    "EmailRoutingRule": {
+      "title": "EmailRoutingRule",
+      "description": "Routing rules mapping inquiry categories/keywords to authorized mailboxes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "keywords": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "targetMailboxId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetMailboxEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "category", "keywords", "targetMailboxId", "targetMailboxEmail", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "EmailConversationMeta": {
+      "title": "EmailConversationMeta",
+      "description": "Operational conversation assignment metadata (no private email bodies).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "mailboxId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "threadId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "subject": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "assignedToUid": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "assignedToEmail": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved"] },
+        "updatedBy": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "mailboxId", "threadId", "subject", "assignedToUid", "assignedToEmail", "status", "updatedBy", "updatedAt"]
+    },
+    "EmailAuditLog": {
+      "title": "EmailAuditLog",
+      "description": "Append-only operational email audit log (metadata only, no message bodies or attachments).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "mailboxId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "mailboxEmail": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "recipient": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "subject": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "gmailMessageId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "result": { "type": "string", "enum": ["success", "failed", "denied"] },
+        "errorMessage": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorEmail", "mailboxId", "mailboxEmail", "action", "recipient", "subject", "gmailMessageId", "result", "errorMessage", "createdAt"]
+    },
+    "ClientNote": {
+      "title": "ClientNote",
+      "description": "Private append-only internal administrative note (never readable by clients).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "category": { "type": "string", "enum": ["review", "support", "verification", "finance", "general", "follow_up"] },
+        "content": { "type": "string", "minLength": 2, "maxLength": 1000 },
+        "relatedRecordId": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorEmail": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "clientUid", "category", "content", "authorUid", "authorEmail", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Central UID-keyed account registry for Clients, Staff, Admins, and Super Admins."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Isolated PII and payout banking details."
+    },
+    "/roleInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/RoleInvite" },
+      "description": "Super Admin role invitations verified by email on sign-in."
+    },
+    "/authLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuthLog" },
+      "description": "Immutable authentication and role recognition log."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted privileged role lookup registry."
+    },
+    "/videoTasks/{taskId}": {
+      "schema": { "$ref": "#/entities/VideoTask" },
+      "description": "Curated video campaigns."
+    },
+    "/videoCompletions/{completionId}": {
+      "schema": { "$ref": "#/entities/VideoCompletion" },
+      "description": "Daily completion proof records."
+    },
+    "/walletTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/WalletTransaction" },
+      "description": "Immutable client wallet ledger."
+    },
+    "/withdrawals/{withdrawalId}": {
+      "schema": { "$ref": "#/entities/Withdrawal" },
+      "description": "Client withdrawal requests."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/SubscriptionPayment" },
+      "description": "Paystack subscription payment records."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Client reviews for moderation and homepage display."
+    },
+    "/tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/Ticket" },
+      "description": "Client complaints and support tickets."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable privileged action trail."
+    },
+    "/platformMeta/{docId}": {
+      "schema": { "$ref": "#/entities/PlatformConfig" },
+      "description": "Public non-sensitive platform configuration and Super Admin settings."
+    },
+    "/deposits/{depositId}": {
+      "schema": { "$ref": "#/entities/Deposit" },
+      "description": "Client Paystack deposit requests awaiting verification."
+    },
+    "/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "User and role-scoped system notifications."
+    },
+    "/usernames/{username}": {
+      "schema": { "$ref": "#/entities/Username" },
+      "description": "Unique lowercase username reservation mapped to Firebase UID."
+    },
+    "/mailboxes/{mailboxId}": {
+      "schema": { "$ref": "#/entities/Mailbox" },
+      "description": "Hybrid multi-mailbox registry with granular per-user permissions."
+    },
+    "/emailTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/EmailTemplate" },
+      "description": "Approved organizational email templates."
+    },
+    "/emailRoutingRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/EmailRoutingRule" },
+      "description": "Departmental email routing rules."
+    },
+    "/emailConversations/{convId}": {
+      "schema": { "$ref": "#/entities/EmailConversationMeta" },
+      "description": "Conversation assignment metadata without private message content."
+    },
+    "/emailAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/EmailAuditLog" },
+      "description": "Append-only operational email audit records."
+    },
+    "/clientNotes/{noteId}": {
+      "schema": { "$ref": "#/entities/ClientNote" },
+      "description": "Private append-only internal administrative notes on client accounts."
+    }
+  }
+}

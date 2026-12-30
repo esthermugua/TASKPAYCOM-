@@ -1,0 +1,6 @@
+{
+  "name": "TASKPAYCOM",
+  "description": "Client task rewards, video campaigns, Paystack wallet ledger, subscriptions, and Super Admin operations platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
