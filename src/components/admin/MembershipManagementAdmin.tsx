@@ -22,7 +22,9 @@ import {
 import type {
   ClientMembershipRecord,
   MembershipAuditLog,
+  MembershipCoveragePolicy,
   MembershipCurrency,
+  MembershipDeactivationPolicy,
   MembershipExemptionRecord,
   MembershipPaymentRecord,
   MembershipRenewalRecord,
@@ -91,6 +93,10 @@ export function MembershipManagementAdmin({
   const [formGraceDays, setFormGraceDays] = useState('3');
   const [formReminders, setFormReminders] = useState('7,3,1');
   const [formGateway, setFormGateway] = useState<'paystack' | 'manual_reference'>('paystack');
+  const [formAutoCheckout, setFormAutoCheckout] = useState(false);
+  const [formCoveragePolicy, setFormCoveragePolicy] = useState<MembershipCoveragePolicy>('all_approved');
+  const [formDeactivationPolicy, setFormDeactivationPolicy] =
+    useState<MembershipDeactivationPolicy>('waive_preserve_history');
   const [formReason, setFormReason] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
 
@@ -117,6 +123,9 @@ export function MembershipManagementAdmin({
       setFormGraceDays(String(data.settings.gracePeriodDays));
       setFormReminders((data.settings.reminderDaysBeforeExpiry || [7, 3, 1]).join(','));
       setFormGateway(data.settings.paymentGateway);
+      setFormAutoCheckout(Boolean(data.settings.autoCheckoutEnabled));
+      setFormCoveragePolicy(data.settings.coveragePolicy || 'all_approved');
+      setFormDeactivationPolicy(data.settings.deactivationPolicy || 'waive_preserve_history');
     } catch (err) {
       onToast('error', (err as Error)?.message || 'Failed to load membership management records.');
     } finally {
@@ -238,6 +247,9 @@ export function MembershipManagementAdmin({
           gracePeriodDays: Math.max(0, Number(formGraceDays) || 0),
           reminderDaysBeforeExpiry: reminders.length ? reminders : [7, 3, 1],
           paymentGateway: formGateway,
+          autoCheckoutEnabled: settings.activationRequired ? formAutoCheckout : false,
+          coveragePolicy: formCoveragePolicy,
+          deactivationPolicy: formDeactivationPolicy,
         },
         action: feeNum !== settings.monthlyFee ? 'MONTHLY_FEE_UPDATED' : 'MEMBERSHIP_SETTINGS_UPDATED',
         reason: formReason,
@@ -415,8 +427,8 @@ export function MembershipManagementAdmin({
             </div>
             <p className="text-xs text-[#94A3B8] max-w-2xl">
               {settings.activationRequired
-                ? `Active fee: ${settings.currency} ${settings.monthlyFee} per exact calendar month. Switching OFF waives the requirement without blocking clients, deleting records, or issuing auto-refunds.`
-                : 'Currently waived. New and expired clients are not blocked by monthly activation fees. Re-enabling applies prospectively with no retroactive charges.'}
+                ? `Active fee: ${settings.currency} ${settings.monthlyFee} per exact calendar month. Auto-checkout: ${settings.autoCheckoutEnabled ? 'ON' : 'OFF'}. Switching OFF waives new activation requirements without blocking clients, deleting payment records, or issuing auto-refunds.`
+                : `Currently OFF (Disabled). Default configured fee is ${settings.currency} ${settings.monthlyFee}/month (inactive), payment requirement is disabled, and automatic checkout is disabled. Approved clients proceed directly to the Client Workplace. Enabling applies immediately without redeployment.`}
             </p>
           </div>
           <button
@@ -501,6 +513,34 @@ export function MembershipManagementAdmin({
               <div>
                 <p className="text-[#64748B]">Billing Rule</p>
                 <p className="font-semibold">Exact UTC Calendar Month</p>
+              </div>
+              <div>
+                <p className="text-[#64748B]">Auto-Checkout</p>
+                <p className="font-semibold">
+                  {settings?.autoCheckoutEnabled ? 'Enabled' : 'Disabled (OFF)'}
+                </p>
+              </div>
+              <div>
+                <p className="text-[#64748B]">Coverage Policy</p>
+                <p className="font-semibold">
+                  {settings?.coveragePolicy === 'new_after_enable'
+                    ? 'New clients after enable'
+                    : 'All approved clients'}
+                </p>
+              </div>
+              <div>
+                <p className="text-[#64748B]">Deactivation Policy</p>
+                <p className="font-semibold">
+                  {settings?.deactivationPolicy === 'finish_paid_cycle_waive_new'
+                    ? 'Finish paid cycle; waive new'
+                    : 'Waive & preserve history'}
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2 border-t border-white/[0.06]">
+              <div>
+                <p className="text-[#64748B]">Default Fee</p>
+                <p className="font-semibold">{settings?.currency ?? 'KES'} {settings?.monthlyFee ?? 96}</p>
               </div>
               <div>
                 <p className="text-[#64748B]">Grace Period</p>
@@ -766,6 +806,49 @@ export function MembershipManagementAdmin({
                 <option value="manual_reference" className="bg-[#080F1B]">Manual Reference Review</option>
               </select>
             </div>
+            <div>
+              <label className="block text-xs font-medium text-[#CBD5E1] mb-1">
+                Account Coverage When Enabled
+              </label>
+              <select
+                value={formCoveragePolicy}
+                onChange={(e) => setFormCoveragePolicy(e.target.value as MembershipCoveragePolicy)}
+                className="tp-input"
+              >
+                <option value="all_approved" className="bg-[#080F1B]">All approved clients</option>
+                <option value="new_after_enable" className="bg-[#080F1B]">New registrations after enable date</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[#CBD5E1] mb-1">
+                Deactivation Policy (When Switched OFF)
+              </label>
+              <select
+                value={formDeactivationPolicy}
+                onChange={(e) => setFormDeactivationPolicy(e.target.value as MembershipDeactivationPolicy)}
+                className="tp-input"
+              >
+                <option value="waive_preserve_history" className="bg-[#080F1B]">Waive immediately &amp; preserve records</option>
+                <option value="finish_paid_cycle_waive_new" className="bg-[#080F1B]">Finish paid cycle &amp; waive new fees</option>
+              </select>
+            </div>
+            <label className="sm:col-span-2 flex items-start gap-2.5 text-xs text-[#CBD5E1] cursor-pointer p-3 rounded-xl bg-[#080F1B]/70 border border-white/[0.08]">
+              <input
+                type="checkbox"
+                checked={formAutoCheckout}
+                disabled={!settings?.activationRequired}
+                onChange={(e) => setFormAutoCheckout(e.target.checked)}
+                className="mt-0.5 accent-[#00D98B]"
+              />
+              <span>
+                <strong className="text-[#F8FAFC] block">Automatic Activation Payment Checkout</strong>
+                <span className="text-[#94A3B8]">
+                  {settings?.activationRequired
+                    ? 'When enabled, approved clients requiring activation are routed directly to Paystack checkout.'
+                    : 'Disabled while monthly activation is OFF. Switch activation ON first to enable checkout routing.'}
+                </span>
+              </span>
+            </label>
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium text-[#CBD5E1] mb-1">
                 Mandatory Audit Reason *

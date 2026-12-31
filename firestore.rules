@@ -110,8 +110,14 @@ service cloud.firestore {
           'clientId', 'approvalStatus', 'statusReason', 'restrictions',
           'membershipStatus', 'membershipStartedAt', 'membershipExpiresAt',
           'registrationMethod', 'phoneVerified', 'outstandingFeeUsd',
-          'activationPaid', 'reviewNotes', 'lastActivityAt',
-          'lastLoginAt', 'createdAt', 'updatedAt'
+          'activationPaid', 'reviewNotes',
+          'registrationReference', 'registrationSubmittedAt', 'emailVerifiedAt',
+          'resubmittedAt', 'approvedAt', 'approvedBy',
+          'rejectedAt', 'rejectedBy', 'rejectionReason',
+          'suspendedAt', 'suspendedBy', 'suspensionReason',
+          'correctionRequest', 'registrationHistory', 'referralCodeUsed',
+          'workplaceWelcomeSeen', 'workplaceWelcomeSeenAt', 'workplaceAccessGrantedAt',
+          'lastActivityAt', 'lastLoginAt', 'createdAt', 'updatedAt'
         ])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
         && (!('email' in data) || (data.email is string && data.email.size() <= 160))
@@ -172,6 +178,24 @@ service cloud.firestore {
         && (!('outstandingFeeUsd' in data) || isNonNegNumber(data.outstandingFeeUsd))
         && (!('activationPaid' in data) || data.activationPaid is bool)
         && (!('reviewNotes' in data) || (data.reviewNotes is string && data.reviewNotes.size() <= 500))
+        && (!('registrationReference' in data) || (data.registrationReference is string && data.registrationReference.size() <= 40))
+        && (!('registrationSubmittedAt' in data) || (data.registrationSubmittedAt is string && data.registrationSubmittedAt.size() <= 40))
+        && (!('emailVerifiedAt' in data) || (data.emailVerifiedAt is string && data.emailVerifiedAt.size() <= 40))
+        && (!('resubmittedAt' in data) || (data.resubmittedAt is string && data.resubmittedAt.size() <= 40))
+        && (!('approvedAt' in data) || (data.approvedAt is string && data.approvedAt.size() <= 40))
+        && (!('approvedBy' in data) || (data.approvedBy is string && data.approvedBy.size() <= 160))
+        && (!('rejectedAt' in data) || (data.rejectedAt is string && data.rejectedAt.size() <= 40))
+        && (!('rejectedBy' in data) || (data.rejectedBy is string && data.rejectedBy.size() <= 160))
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 400))
+        && (!('suspendedAt' in data) || (data.suspendedAt is string && data.suspendedAt.size() <= 40))
+        && (!('suspendedBy' in data) || (data.suspendedBy is string && data.suspendedBy.size() <= 160))
+        && (!('suspensionReason' in data) || (data.suspensionReason is string && data.suspensionReason.size() <= 400))
+        && (!('correctionRequest' in data) || data.correctionRequest == null || data.correctionRequest is map)
+        && (!('registrationHistory' in data) || (data.registrationHistory is list && data.registrationHistory.size() <= 40))
+        && (!('referralCodeUsed' in data) || (data.referralCodeUsed is string && data.referralCodeUsed.size() <= 32))
+        && (!('workplaceWelcomeSeen' in data) || data.workplaceWelcomeSeen is bool)
+        && (!('workplaceWelcomeSeenAt' in data) || (data.workplaceWelcomeSeenAt is string && data.workplaceWelcomeSeenAt.size() <= 40))
+        && (!('workplaceAccessGrantedAt' in data) || (data.workplaceAccessGrantedAt is string && data.workplaceAccessGrantedAt.size() <= 40))
         && (!('lastActivityAt' in data) || data.lastActivityAt is timestamp)
         && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp)
         && data.createdAt is timestamp
@@ -612,6 +636,22 @@ service cloud.firestore {
           (incoming().role == 'super_admin' && request.auth.token.email.lower() == 'tderiv35@gmail.com') ||
           isMatchingInviteClaim(userId)
         )
+        && (
+          incoming().role != 'client' || (
+            (!('approvalStatus' in incoming()) || incoming().approvalStatus == 'pending')
+            && (!('activationPaid' in incoming()) || incoming().activationPaid == false)
+            && (!('outstandingFeeUsd' in incoming()) || incoming().outstandingFeeUsd == 0)
+            && (!('membershipStatus' in incoming()) || incoming().membershipStatus == 'pending')
+            && (!('permissions' in incoming()) || incoming().permissions.size() == 0)
+            && !('approvedAt' in incoming())
+            && !('approvedBy' in incoming())
+            && !('rejectedAt' in incoming())
+            && !('rejectedBy' in incoming())
+            && !('suspendedAt' in incoming())
+            && !('suspendedBy' in incoming())
+            && !('workplaceAccessGrantedAt' in incoming())
+          )
+        )
         && incoming().status == 'active'
         && incoming().tier == 'starter'
         && incoming().walletBalance == 0
@@ -644,17 +684,27 @@ service cloud.firestore {
             'clientId', 'approvalStatus', 'statusReason', 'restrictions',
             'membershipStatus', 'membershipStartedAt', 'membershipExpiresAt',
             'registrationMethod', 'phoneVerified', 'outstandingFeeUsd',
-            'activationPaid', 'reviewNotes', 'lastActivityAt',
-            'lastLoginAt', 'updatedAt'
+            'activationPaid', 'reviewNotes',
+            'registrationReference', 'registrationSubmittedAt', 'emailVerifiedAt',
+            'resubmittedAt', 'approvedAt', 'approvedBy',
+            'rejectedAt', 'rejectedBy', 'rejectionReason',
+            'suspendedAt', 'suspendedBy', 'suspensionReason',
+            'correctionRequest', 'registrationHistory', 'referralCodeUsed',
+            'workplaceWelcomeSeen', 'workplaceWelcomeSeenAt', 'workplaceAccessGrantedAt',
+            'lastActivityAt', 'lastLoginAt', 'updatedAt'
           ])) ||
-          // Tier 1B: Admin limited governance (cannot assign roles or modify super_admins)
+          // Tier 1B: Admin limited governance & registration review (cannot assign roles or modify super_admins)
           (isAdminOrAbove()
             && existing().role != 'super_admin'
             && incoming().role == existing().role
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'tier', 'walletBalance', 'pendingBalance', 'totalEarned', 'totalWithdrawn', 'updatedAt'
+              'status', 'statusReason', 'approvalStatus', 'reviewNotes',
+              'approvedAt', 'approvedBy', 'rejectedAt', 'rejectedBy', 'rejectionReason',
+              'suspendedAt', 'suspendedBy', 'suspensionReason',
+              'correctionRequest', 'registrationHistory', 'workplaceAccessGrantedAt',
+              'tier', 'walletBalance', 'pendingBalance', 'totalEarned', 'totalWithdrawn', 'updatedAt'
             ])) ||
-          // Tier 2A: Self onboarding, profile & login timestamp update (cannot alter role/status/permissions)
+          // Tier 2A: Self onboarding, profile & login timestamp update (cannot alter role/status/approvalStatus/permissions)
           (isOwner(userId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'preferredName', 'handle', 'photoURL', 'gender',
@@ -665,7 +715,31 @@ service cloud.firestore {
               'termsAcceptedAt', 'privacyAcceptedAt', 'termsVersion', 'privacyVersion',
               'accuracyConfirmed', 'accuracyConfirmedAt', 'onboardingStep',
               'currency', 'email', 'emailVerified', 'onboardingComplete',
+              'registrationReference', 'registrationSubmittedAt', 'emailVerifiedAt',
+              'referralCodeUsed', 'registrationHistory',
+              'workplaceWelcomeSeen', 'workplaceWelcomeSeenAt',
               'lastLoginAt', 'updatedAt'
+            ])) ||
+          // Tier 2A-Reg: Client initial onboarding submission, idempotent pending retry, OR resubmission of requested corrections ONLY
+          (isOwner(userId)
+            && existing().role == 'client'
+            && incoming().approvalStatus == 'pending'
+            && (
+              (existing().onboardingComplete == false && incoming().onboardingComplete == true) ||
+              (existing().approvalStatus == 'pending' && incoming().onboardingComplete == true) ||
+              (existing().approvalStatus == 'changes_requested')
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'preferredName', 'handle', 'photoURL', 'gender',
+              'country', 'county', 'city', 'locationType', 'accountType', 'occupation',
+              'joinReason', 'preferredContact', 'businessName', 'businessCategory',
+              'businessLocation', 'businessWebsite', 'businessRegNumber',
+              'termsAccepted', 'privacyAccepted', 'termsAcceptedAt', 'privacyAcceptedAt',
+              'termsVersion', 'privacyVersion', 'accuracyConfirmed', 'accuracyConfirmedAt',
+              'onboardingStep', 'onboardingComplete', 'currency', 'email', 'emailVerified',
+              'approvalStatus', 'registrationReference', 'registrationSubmittedAt',
+              'emailVerifiedAt', 'resubmittedAt', 'correctionRequest',
+              'referralCodeUsed', 'registrationHistory', 'updatedAt'
             ])) ||
           // Tier 2A-Invite: Atomic verified claim of pending role invite
           (isOwner(userId)
@@ -742,7 +816,16 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && (
           isAdminOrAbove() ||
-          (incoming().userId == request.auth.uid && incoming().type in ['reward', 'withdrawal'])
+          (incoming().userId == request.auth.uid && incoming().type in ['reward', 'withdrawal']) ||
+          (incoming().userId == request.auth.uid
+            && incoming().type == 'activation'
+            && incoming().direction == 'debit'
+            && incoming().status == 'completed'
+            && incoming().reference.matches('^[a-zA-Z0-9_\\-]{6,100}$')
+            && txId == ('wtx_act_' + incoming().reference)
+            && getAfter(/databases/$(database)/documents/membershipPayments/$(('mpay_' + incoming().reference))).data.userId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/membershipPayments/$(('mpay_' + incoming().reference))).data.status == 'verified'
+            && getAfter(/databases/$(database)/documents/membershipPayments/$(('mpay_' + incoming().reference))).data.receiptHash.matches('^[a-f0-9]{64}$'))
         );
     }
 
@@ -875,11 +958,20 @@ service cloud.firestore {
         resource.data.targetRole == 'all' ||
         (userExists() && resource.data.targetRole == userDoc().role)
       );
-      allow create: if isAdminOrAbove()
-        && isValidId(notificationId)
+      allow create: if isValidId(notificationId)
         && isValidNotification(incoming())
         && incoming().id == notificationId
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && (
+          isAdminOrAbove() || (
+            isVerifiedUser()
+            && incoming().userId == request.auth.uid
+            && incoming().targetRole == 'admin'
+            && incoming().category == 'system'
+            && incoming().read == false
+            && notificationId.matches('^ntf_reg_' + request.auth.uid + '_(submitted|verified|resubmitted)$')
+          )
+        );
       allow update: if isVerifiedUser()
         && isValidId(notificationId)
         && isValidNotification(incoming())
@@ -1849,8 +1941,13 @@ service cloud.firestore {
             isOwner(userId)
             && incoming().membershipStatus in ['AWAITING_PAYMENT', 'PAYMENT_PENDING', 'EXEMPT_OFF', 'ACTIVE']
             && (
-              incoming().membershipStatus != 'ACTIVE' ||
-              (incoming().lastPaymentRef is string && incoming().lastPaymentRef.size() >= 6)
+              incoming().membershipStatus != 'ACTIVE' || (
+                incoming().lastPaymentId is string
+                && incoming().lastPaymentId.size() >= 6
+                && getAfter(/databases/$(database)/documents/membershipPayments/$(incoming().lastPaymentId)).data.userId == request.auth.uid
+                && getAfter(/databases/$(database)/documents/membershipPayments/$(incoming().lastPaymentId)).data.status == 'verified'
+                && getAfter(/databases/$(database)/documents/membershipPayments/$(incoming().lastPaymentId)).data.receiptHash.matches('^[a-f0-9]{64}$')
+              )
             )
           )
         );

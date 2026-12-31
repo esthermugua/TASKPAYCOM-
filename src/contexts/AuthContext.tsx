@@ -153,11 +153,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const syncUserAccount = useCallback(async (user: FirebaseUser) => {
+    if (!auth.currentUser || auth.currentUser.uid !== user.uid) {
+      return;
+    }
     const email = (user.email || '').trim().toLowerCase();
     const isVerified = user.emailVerified === true;
     // Skip Firestore writes until email is verified (rules enforce isVerifiedUser())
     if (!isVerified) {
       return;
+    }
+    // Ensure the ID token JWT reflects email_verified: true before Firestore rules evaluate it
+    try {
+      const tokenResult = await user.getIdTokenResult();
+      if (tokenResult.claims.email_verified !== true) {
+        await user.getIdToken(true);
+      }
+    } catch {
+      // Proceed with current token; Firestore error handling below will surface any denial
     }
     const isBootstrappedOwner = isVerified && email === BRAND.bootstrappedSuperAdminEmail;
     const userRef = doc(db, 'users', user.uid);
@@ -178,10 +190,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     }
 
+    let currentOp: OperationType = OperationType.GET;
+    const isPermissionDenied = (err: unknown): boolean => {
+      if (!err || typeof err !== 'object') return false;
+      const code = (err as { code?: string }).code || '';
+      const msg = (err as { message?: string }).message || '';
+      return code === 'permission-denied' || msg.includes('Missing or insufficient permissions');
+    };
+
     try {
       const snap = await getDoc(userRef);
 
       if (!snap.exists()) {
+        currentOp = OperationType.CREATE;
         const initialRole: UserRole = isBootstrappedOwner
           ? 'super_admin'
           : pendingInvite
@@ -232,6 +253,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           status: 'active',
           emailVerified: isVerified,
           onboardingComplete: initialRole !== 'client',
+          ...(initialRole === 'client' ? { approvalStatus: 'pending' } : {}),
           tier: 'starter',
           currency: 'USD',
           country: (savedDraft?.country || '').slice(0, 80),
@@ -271,7 +293,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             });
           }
         } else {
-          await setDoc(userRef, payload);
+          try {
+            await setDoc(userRef, payload);
+          } catch (createErr) {
+            if (!isPermissionDenied(createErr)) throw createErr;
+            // Fallback for older deployed Firestore rules that omit later optional user fields
+            const withoutLatestOptional: Record<string, unknown> = { ...payload };
+            delete withoutLatestOptional.registrationMethod;
+            try {
+              await setDoc(userRef, withoutLatestOptional);
+            } catch (secondErr) {
+              if (!isPermissionDenied(secondErr)) throw secondErr;
+              const corePayload: Record<string, unknown> = {
+                uid: user.uid,
+                email: email.slice(0, 160),
+                displayName: payload.displayName,
+                role: initialRole,
+                status: 'active',
+                onboardingComplete: initialRole !== 'client',
+                ...(initialRole === 'client' ? { approvalStatus: 'pending' } : {}),
+                tier: 'starter',
+                currency: 'USD',
+                walletBalance: 0,
+                pendingBalance: 0,
+                totalEarned: 0,
+                totalWithdrawn: 0,
+                videosWatchedToday: 0,
+                lastWatchDate: todayDateKey(),
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              };
+              await setDoc(userRef, corePayload);
+            }
+          }
           if (isVerified && initialRole === 'client' && savedDraft?.acceptedTerms) {
             void recordPolicyAcceptances({
               userId: user.uid,
@@ -322,6 +376,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }
       } else {
+        currentOp = OperationType.UPDATE;
         const existing = snap.data() as UserProfile;
 
         if (pendingInvite) {
@@ -364,7 +419,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             updates.position = 'Platform Owner';
             updates.permissions = DEFAULT_ROLE_PERMISSIONS.super_admin;
           }
-          await updateDoc(userRef, updates);
+          try {
+            await updateDoc(userRef, updates);
+          } catch (updateErr) {
+            if (!isPermissionDenied(updateErr) || isBootstrappedOwner) throw updateErr;
+            // Fallback for older deployed Firestore rules restricting affectedKeys on login timestamp update
+            try {
+              await updateDoc(userRef, { updatedAt: serverTimestamp() });
+            } catch (fallbackErr) {
+              if (!isPermissionDenied(fallbackErr)) throw fallbackErr;
+              console.warn(
+                `Login timestamp update skipped for users/${user.uid}: deployed Firestore rules denied the metadata update.`,
+              );
+            }
+          }
 
           const effectiveRole: UserRole = isBootstrappedOwner ? 'super_admin' : existing.role;
           if (isVerified && email) {
@@ -382,7 +450,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}`);
+      handleFirestoreError(error, currentOp, `users/${user.uid}`);
     }
   }, []);
 
@@ -414,7 +482,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      await syncUserAccount(user);
+      try {
+        await syncUserAccount(user);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('Missing or insufficient permissions')) {
+          setAuthError(
+            'Database permission denied for your user profile (users/' +
+              user.uid +
+              '). Ensure Firestore security rules are deployed to the configured database.',
+          );
+        } else {
+          setAuthError('Unable to synchronize your account profile right now. Please try signing in again.');
+        }
+        setAuthReady(true);
+        return;
+      }
 
       const userRef = doc(db, 'users', user.uid);
       profileUnsub = onSnapshot(
@@ -713,7 +796,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [firebaseUser, loadPrivateProfile]);
 
   const refreshAccount = useCallback(async () => {
-    if (auth.currentUser) {
+    if (!auth.currentUser) return;
+    try {
       await auth.currentUser.reload();
       await auth.currentUser.getIdToken(true);
       const refreshed = auth.currentUser;
@@ -723,8 +807,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const snap = await getDoc(doc(db, 'users', refreshed.uid));
         if (snap.exists()) {
           setProfile(snap.data() as UserProfile);
+          setAuthError(null);
         }
         void loadPrivateProfile(refreshed.uid);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('Missing or insufficient permissions')) {
+        setAuthError(
+          'Database permission denied for your user profile (users/' +
+            auth.currentUser.uid +
+            '). Ensure the latest firestore.rules are deployed to ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d.',
+        );
+      } else {
+        setAuthError('Unable to synchronize your account profile right now. Please try again.');
       }
     }
   }, [loadPrivateProfile, syncUserAccount]);

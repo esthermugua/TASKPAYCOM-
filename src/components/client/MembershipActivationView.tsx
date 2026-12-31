@@ -148,6 +148,10 @@ export function MembershipActivationView({
 
   const handlePayNow = async () => {
     if (!firebaseUser || !settings) return;
+    if (!settings.activationRequired) {
+      onToast('error', 'Monthly account activation is currently disabled by administration.');
+      return;
+    }
     if (settings.monthlyFee <= 0) {
       onToast('error', 'Monthly activation fee is currently set to zero.');
       return;
@@ -218,7 +222,11 @@ export function MembershipActivationView({
     );
   }
 
-  const effective = computeEffectiveMembershipStatus(membership, settings);
+  const effective = computeEffectiveMembershipStatus(
+    membership,
+    settings,
+    profile?.registrationSubmittedAt || undefined,
+  );
   const needsPayment =
     settings.activationRequired &&
     (effective.status === 'AWAITING_PAYMENT' ||

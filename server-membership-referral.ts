@@ -136,6 +136,9 @@ export function registerMembershipAndReferralRoutes(app: Express) {
         : PAYSTACK_SECRET_KEY.startsWith('sk_test_')
           ? 'test'
           : 'unconfigured',
+      defaultActivationStatus: 'off',
+      paymentRequirementEnabled: false,
+      autoCheckoutEnabled: false,
       defaultMonthlyFee: 96,
       defaultCurrency: 'KES',
       billingRule: 'calendar_month',
@@ -355,5 +358,97 @@ export function registerMembershipAndReferralRoutes(app: Express) {
     const payload = `${referrerUid}|${referredUid}|${Number(amount || 0).toFixed(2)}|${String(currency || 'USD').toUpperCase()}`;
     const signature = crypto.createHmac('sha256', RECEIPT_SECRET).update(payload).digest('hex');
     res.json({ signature, issuedAtIso: new Date().toISOString() });
+  });
+
+  // Honest transactional email provider readiness for registration lifecycle messages
+  app.get('/api/registration/email-status', (_req: Request, res: Response) => {
+    const hasResend = Boolean(process.env.RESEND_API_KEY);
+    const hasSmtp = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER);
+    res.json({
+      transactionalConfigured: hasResend || hasSmtp,
+      provider: hasResend ? 'resend' : hasSmtp ? 'smtp' : 'firebase_auth_only',
+      emailVerificationSubject: 'Verify Your TASKPAY.COM Account',
+      defaultActivationFeeKes: 96,
+      defaultActivationStatus: 'off',
+    });
+  });
+
+  // Server-side Bearer token & workplace eligibility verification helper
+  app.post('/api/registration/access-check', async (req: Request, res: Response) => {
+    const caller = await verifyBearerToken(req);
+    if (!caller) {
+      res.status(401).json({ allowed: false, error: 'Valid Firebase authentication token required.' });
+      return;
+    }
+    const body = (req.body || {}) as {
+      onboardingComplete?: boolean;
+      approvalStatus?: string;
+      accountStatus?: string;
+      activationRequired?: boolean;
+      activationSatisfied?: boolean;
+    };
+    const isLegacy = Boolean(body.onboardingComplete && !body.approvalStatus && body.accountStatus === 'active');
+    const activationRequired = body.activationRequired === true;
+    const checks = {
+      accountExists: true,
+      emailVerified: caller.emailVerified,
+      registrationComplete: Boolean(body.onboardingComplete),
+      adminApproved: isLegacy || body.approvalStatus === 'approved',
+      activationSatisfied: isLegacy || !activationRequired || Boolean(body.activationSatisfied),
+      notSuspended: body.accountStatus !== 'suspended' && body.accountStatus !== 'disabled',
+      notRejected: body.approvalStatus !== 'rejected',
+    };
+    const allowed = Object.values(checks).every(Boolean);
+    const statuses = {
+      accountCreated: checks.accountExists,
+      emailVerified: checks.emailVerified,
+      registrationStatus: !checks.notSuspended
+        ? 'suspended'
+        : !checks.notRejected
+          ? 'rejected'
+          : body.approvalStatus === 'changes_requested'
+            ? 'corrections_requested'
+            : checks.registrationComplete
+              ? 'submitted'
+              : 'incomplete',
+      adminApprovalStatus: isLegacy
+        ? 'legacy_approved'
+        : body.approvalStatus === 'approved'
+          ? 'approved'
+          : body.approvalStatus === 'changes_requested'
+            ? 'changes_requested'
+            : body.approvalStatus === 'rejected'
+              ? 'rejected'
+              : 'pending',
+      activationStatus: !activationRequired
+        ? 'off_waived'
+        : body.activationSatisfied
+          ? 'active'
+          : 'awaiting_payment',
+      workplaceAccess: allowed
+        ? 'granted'
+        : !checks.notSuspended
+          ? 'blocked_suspended'
+          : !checks.notRejected
+            ? 'blocked_rejected'
+            : !checks.registrationComplete
+              ? 'blocked_incomplete'
+              : !checks.emailVerified
+                ? 'blocked_verification'
+                : body.approvalStatus === 'changes_requested'
+                  ? 'blocked_corrections'
+                  : !checks.adminApproved
+                    ? 'blocked_review'
+                    : 'blocked_activation',
+    };
+    res.json({
+      allowed,
+      uid: caller.uid,
+      email: caller.email,
+      checks,
+      statuses,
+      activationFeeDefaultKes: 96,
+      checkedAtIso: new Date().toISOString(),
+    });
   });
 }

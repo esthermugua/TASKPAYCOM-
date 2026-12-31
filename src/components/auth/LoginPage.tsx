@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react';
 import { Eye, EyeOff, Gift, Loader2, Lock, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import {
-  COUNTRIES,
   evaluatePasswordStrength,
   normalizeUsername,
+  type CountrySpec,
 } from '../../config/locations';
 import { AUTH_PORTALS, type AuthPortalId } from '../../config/authPortals';
 import { normalizeReferralCode, validateReferralCode } from '../../lib/referrals';
+import { CountrySelect } from '../shared/CountrySelect';
 import { AuthPortalShell } from './AuthPortalShell';
 import { PhoneNumberInput } from './PhoneNumberInput';
 
@@ -70,6 +71,7 @@ export function LoginPage({
   const [dialCode, setDialCode] = useState('+254');
   const [phoneLocal, setPhoneLocal] = useState('');
   const [country, setCountry] = useState('Kenya');
+  const [countryCode, setCountryCode] = useState('KE');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -137,11 +139,11 @@ export function LoginPage({
     }
   };
 
-  const handleCountryChange = (nextCountry: string) => {
-    setCountry(nextCountry);
-    const match = COUNTRIES.find((c) => c.name === nextCountry);
-    if (match && match.dialCode !== '+') {
-      setDialCode(match.dialCode);
+  const handleCountryChange = (spec: CountrySpec) => {
+    setCountry(spec.name);
+    setCountryCode(spec.code);
+    if (spec.dialCode) {
+      setDialCode(spec.dialCode);
     }
   };
 
@@ -452,28 +454,24 @@ export function LoginPage({
               />
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label
                 htmlFor="reg-country"
                 className="block text-xs font-medium text-[#CBD5E1] mb-1"
               >
                 Country *
               </label>
-              <select
+              <CountrySelect
                 id="reg-country"
                 value={country}
-                onChange={(e) => handleCountryChange(e.target.value)}
-                className="tp-auth-input"
-              >
-                {COUNTRIES.map((c) => (
-                  <option key={c.code} value={c.name} className="bg-[#080F1B]">
-                    {c.name}
-                  </option>
-                ))}
-              </select>
+                countryCode={countryCode}
+                onChange={handleCountryChange}
+                mode="country"
+                variant="auth"
+              />
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label
                 htmlFor="reg-username"
                 className="block text-xs font-medium text-[#CBD5E1] mb-1"
@@ -488,7 +486,7 @@ export function LoginPage({
                 onChange={(e) => setUsername(e.target.value)}
                 maxLength={40}
                 placeholder="e.g. wanjiku_m"
-                className="tp-auth-input"
+                className="tp-auth-input box-border h-[46px]"
               />
             </div>
 
@@ -502,9 +500,12 @@ export function LoginPage({
               <PhoneNumberInput
                 id="reg-phone"
                 dialCode={dialCode}
+                countryCode={countryCode}
                 onDialCodeChange={setDialCode}
+                onCountryChange={handleCountryChange}
                 phoneLocal={phoneLocal}
                 onPhoneLocalChange={setPhoneLocal}
+                variant="auth"
                 placeholder="700 000 000"
               />
             </div>

@@ -37,6 +37,7 @@ export type ClientTab =
   | 'subscriptions'
   | 'support'
   | 'compliance'
+  | 'registration_status'
   | 'notifications'
   | 'profile';
 
@@ -59,6 +60,7 @@ const NAV_ITEMS: { id: ClientTab; label: string; icon: typeof LayoutDashboard }[
   { id: 'referrals', label: 'Refer & Earn', icon: Gift },
   { id: 'subscriptions', label: 'Plans & Upgrades', icon: CreditCard },
   { id: 'support', label: 'Reviews & Support', icon: MessageSquare },
+  { id: 'registration_status', label: 'Registration Status', icon: UserCheck },
   { id: 'compliance', label: 'Account Status & Appeals', icon: ShieldCheck },
   { id: 'notifications', label: 'Notifications', icon: Bell },
   { id: 'profile', label: 'Profile & Security', icon: UserCheck },

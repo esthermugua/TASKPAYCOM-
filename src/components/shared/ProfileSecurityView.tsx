@@ -12,7 +12,8 @@ import {
 import { formatDateTime } from '../../lib/format';
 import type { PayoutMethod } from '../../types';
 
-import { BUSINESS_CATEGORIES, COUNTRIES } from '../../config/locations';
+import { BUSINESS_CATEGORIES } from '../../config/locations';
+import { CountrySelect } from './CountrySelect';
 
 interface ProfileSecurityViewProps {
   onToast: (type: 'success' | 'error', text: string) => void;
@@ -253,21 +254,17 @@ export function ProfileSecurityView({ onToast }: ProfileSecurityViewProps) {
               <option value="Non-binary">Non-binary</option>
             </select>
           </div>
-          <div>
-            <label className="block text-xs font-medium text-[#CBD5E1] mb-1.5">Country</label>
-            <input
-              list="profile-countries"
-              value={country}
-              onChange={(e) => setCountry(e.target.value)}
-              maxLength={80}
-              placeholder="e.g. Kenya, Nigeria, Ghana"
-              className="tp-input"
+          <div className="min-w-0">
+            <label htmlFor="profile-country" className="block text-xs font-medium text-[#CBD5E1] mb-1.5">
+              Country
+            </label>
+            <CountrySelect
+              id="profile-country"
+              value={country || 'Kenya'}
+              onChange={(spec) => setCountry(spec.name)}
+              mode="country"
+              variant="app"
             />
-            <datalist id="profile-countries">
-              {COUNTRIES.map((c) => (
-                <option key={c.code} value={c.name} />
-              ))}
-            </datalist>
           </div>
           <div>
             <label className="block text-xs font-medium text-[#CBD5E1] mb-1.5">County / Region / State</label>

@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { LogOut, Mail, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { BRAND } from '../../config/brand';
+import { getResendCooldownState, recordResendAttempt } from '../../lib/registration';
 import { AmbientBackdrop } from '../AmbientBackdrop';
 import { BrandMark } from '../BrandMark';
 
@@ -11,7 +12,7 @@ interface AccountStatusGateProps {
 
 const COPY = {
   unverified: {
-    title: 'Email verification required',
+    title: 'Verify Your TASKPAY.COM Account',
     body: 'TASKPAY.COM requires a verified email address before opening onboarding or any protected workplace. Open the verification link sent to your inbox, then click Refresh status.',
     tone: 'text-amber-300 bg-amber-500/12 border-amber-500/25',
   },
@@ -37,7 +38,17 @@ export function AccountStatusGate({ reason }: AccountStatusGateProps) {
   const [refreshing, setRefreshing] = useState(false);
   const [sending, setSending] = useState(false);
   const [resentNotice, setResentNotice] = useState<string | null>(null);
+  const [cooldownLeft, setCooldownLeft] = useState(0);
   const info = COPY[reason];
+
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid || reason !== 'unverified') return;
+    const sync = () => setCooldownLeft(getResendCooldownState(uid).waitSeconds);
+    sync();
+    const timer = window.setInterval(sync, 1000);
+    return () => window.clearInterval(timer);
+  }, [firebaseUser?.uid, reason]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -50,11 +61,25 @@ export function AccountStatusGate({ reason }: AccountStatusGateProps) {
   };
 
   const handleResend = async () => {
+    const uid = firebaseUser?.uid || '';
+    const limitState = getResendCooldownState(uid);
+    if (!limitState.allowed) {
+      setResentNotice(
+        limitState.remainingInHour === 0
+          ? 'Hourly resend limit reached. Please wait before trying again.'
+          : `Please wait ${limitState.waitSeconds}s before requesting another verification email.`,
+      );
+      return;
+    }
     setSending(true);
     setResentNotice(null);
     try {
       const ok = await resendVerificationEmail();
       if (ok) {
+        if (uid) {
+          recordResendAttempt(uid);
+          setCooldownLeft(getResendCooldownState(uid).waitSeconds);
+        }
         setResentNotice(`Verification link sent to ${firebaseUser?.email}. Check your inbox and spam folder.`);
       }
     } finally {
@@ -100,11 +125,15 @@ export function AccountStatusGate({ reason }: AccountStatusGateProps) {
               <button
                 type="button"
                 onClick={handleResend}
-                disabled={sending}
+                disabled={sending || cooldownLeft > 0}
                 className="cta-emerald-glow w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#050A12] bg-[#00D98B] hover:bg-[#0BE897] rounded-xl disabled:opacity-60 cursor-pointer"
               >
                 <Mail className="w-4 h-4" />
-                {sending ? 'Sending link...' : 'Resend verification email'}
+                {sending
+                  ? 'Sending link...'
+                  : cooldownLeft > 0
+                    ? `Resend in ${cooldownLeft}s`
+                    : 'Resend verification email'}
               </button>
             )}
 

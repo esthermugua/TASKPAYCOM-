@@ -34,9 +34,15 @@ export type MembershipRecordStatus =
 
 export type MembershipCurrency = 'KES' | 'USD' | 'NGN' | 'GHS' | 'ZAR';
 
+export type MembershipCoveragePolicy = 'all_approved' | 'new_after_enable';
+export type MembershipDeactivationPolicy = 'waive_preserve_history' | 'finish_paid_cycle_waive_new';
+
 export interface MembershipSettings {
   id: string;
   activationRequired: boolean;
+  autoCheckoutEnabled?: boolean;
+  coveragePolicy?: MembershipCoveragePolicy;
+  deactivationPolicy?: MembershipDeactivationPolicy;
   monthlyFee: number;
   currency: MembershipCurrency;
   billingInterval: 'calendar_month';

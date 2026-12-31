@@ -26,7 +26,10 @@ import type {
 
 export const DEFAULT_MEMBERSHIP_SETTINGS: Omit<MembershipSettings, 'updatedAt'> = {
   id: 'default',
-  activationRequired: true,
+  activationRequired: false,
+  autoCheckoutEnabled: false,
+  coveragePolicy: 'all_approved',
+  deactivationPolicy: 'waive_preserve_history',
   monthlyFee: 96,
   currency: 'KES',
   billingInterval: 'calendar_month',
@@ -64,9 +67,25 @@ export function currentBillingPeriodKey(date = new Date()): string {
   return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
+export function isClientCoveredByActivationPolicy(
+  settings: MembershipSettings,
+  clientRegisteredAtIso?: string,
+): boolean {
+  if (!settings.activationRequired) return false;
+  if (settings.coveragePolicy === 'new_after_enable' && settings.reinstatedAtIso && clientRegisteredAtIso) {
+    const regMs = new Date(clientRegisteredAtIso).getTime();
+    const enableMs = new Date(settings.reinstatedAtIso).getTime();
+    if (!Number.isNaN(regMs) && !Number.isNaN(enableMs) && regMs < enableMs) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function computeEffectiveMembershipStatus(
   record: ClientMembershipRecord | null,
   settings: MembershipSettings,
+  clientRegisteredAtIso?: string,
 ): {
   status: MembershipRecordStatus;
   hasAccess: boolean;
@@ -75,8 +94,24 @@ export function computeEffectiveMembershipStatus(
 } {
   // When Super Admin switches monthly activation OFF, do NOT block expired or unpaid clients
   if (!settings.activationRequired) {
+    const stillInPaidCycle =
+      record?.membershipStatus === 'ACTIVE' &&
+      record?.periodEndIso &&
+      new Date(record.periodEndIso).getTime() > Date.now();
     return {
-      status: record?.membershipStatus === 'ACTIVE' ? 'ACTIVE' : 'EXEMPT_OFF',
+      status: stillInPaidCycle ? 'ACTIVE' : 'EXEMPT_OFF',
+      hasAccess: true,
+      daysRemaining: stillInPaidCycle && record?.periodEndIso
+        ? Math.max(0, Math.ceil((new Date(record.periodEndIso).getTime() - Date.now()) / 86_400_000))
+        : null,
+      inGracePeriod: false,
+    };
+  }
+
+  // If coverage policy is "new registrations after enable date", exempt earlier clients
+  if (!isClientCoveredByActivationPolicy(settings, clientRegisteredAtIso)) {
+    return {
+      status: record?.membershipStatus === 'ACTIVE' ? 'ACTIVE' : 'ADMIN_EXEMPT',
       hasAccess: true,
       daysRemaining: record?.periodEndIso
         ? Math.max(0, Math.ceil((new Date(record.periodEndIso).getTime() - Date.now()) / 86_400_000))
@@ -156,6 +191,13 @@ export async function saveMembershipSettingsWithAudit(params: {
     ...params.next,
     id: 'default',
     billingInterval: 'calendar_month',
+    autoCheckoutEnabled: Boolean(
+      params.next.autoCheckoutEnabled ?? params.previous.autoCheckoutEnabled ?? false,
+    ),
+    coveragePolicy:
+      params.next.coveragePolicy ?? params.previous.coveragePolicy ?? 'all_approved',
+    deactivationPolicy:
+      params.next.deactivationPolicy ?? params.previous.deactivationPolicy ?? 'waive_preserve_history',
     monthlyFee: Math.max(0, Number(params.next.monthlyFee ?? params.previous.monthlyFee)),
     gracePeriodDays: Math.max(0, Math.min(60, Number(params.next.gracePeriodDays ?? params.previous.gracePeriodDays))),
     updatedBy: params.actor.email,
@@ -165,6 +207,7 @@ export async function saveMembershipSettingsWithAudit(params: {
     merged.reinstatedAtIso = nowIso;
   } else if (!merged.activationRequired && params.previous.activationRequired) {
     merged.disabledAtIso = nowIso;
+    merged.autoCheckoutEnabled = false;
   }
 
   const batch = writeBatch(db);
@@ -441,6 +484,33 @@ export async function verifyAndActivateMembershipPayment(params: {
     paymentReference: data.reference,
     type: renewalCount > 1 ? 'renewal' : 'initial_activation',
     createdAtIso: nowIso,
+    createdAt: serverTimestamp(),
+  });
+
+  // Record verified activation payment in the existing financial ledger (walletTransactions)
+  const ledgerTxId = `wtx_act_${data.reference}`.slice(0, 128);
+  const ledgerCurrency = (['USD', 'NGN', 'KES', 'GHS'].includes(data.currency)
+    ? data.currency
+    : 'USD') as 'USD' | 'NGN' | 'KES' | 'GHS';
+  const amountUsdApprox =
+    data.currency === 'USD'
+      ? Math.max(0.01, Number(data.amountPaid))
+      : data.currency === 'KES'
+        ? Math.max(0.01, Number((Number(data.amountPaid) / 130).toFixed(2)))
+        : Math.max(0.01, Number(data.amountPaid));
+  batch.set(doc(db, 'walletTransactions', ledgerTxId), {
+    id: ledgerTxId,
+    userId: params.userId,
+    type: 'activation',
+    direction: 'debit',
+    amountUsd: amountUsdApprox,
+    currency: ledgerCurrency,
+    description: `Monthly account activation (${data.currency} ${data.amountPaid}, period ${data.billingPeriodKey})`.slice(0, 240),
+    reference: String(data.reference).slice(0, 100),
+    status: 'completed',
+    actorEmail: params.clientEmail.slice(0, 160),
+    reason: renewalCount > 1 ? 'Monthly activation renewal (Paystack verified)' : 'Initial monthly activation (Paystack verified)',
+    idempotencyKey: ledgerTxId.slice(0, 120),
     createdAt: serverTimestamp(),
   });
 

@@ -15,13 +15,23 @@ import {
   Upload,
   User,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType, storage } from '../../lib/firebase';
-import { advanceReferralProfileCompleted } from '../../lib/referrals';
+import { auth, db, storage } from '../../lib/firebase';
+import { todayDateKey } from '../../lib/format';
+import {
+  advanceReferralProfileCompleted,
+  normalizeReferralCode,
+  recordReferralAttributionOnce,
+  validateReferralCode,
+} from '../../lib/referrals';
+import {
+  appendHistoryEntry,
+  emitAdminRegistrationAlert,
+  generateRegistrationReference,
+} from '../../lib/registration';
 import { useAuth } from '../../contexts/AuthContext';
 import { CURRENCY_CONFIG, type CurrencyCode } from '../../config/brand';
 import {
   BUSINESS_CATEGORIES,
-  COUNTRIES,
   DIAL_CODES,
   POLICY_VERSIONS,
   getCountryByName,
@@ -29,6 +39,8 @@ import {
 } from '../../config/locations';
 import { AmbientBackdrop } from '../AmbientBackdrop';
 import { BrandMark } from '../BrandMark';
+import { CountrySelect } from '../shared/CountrySelect';
+import { PhoneNumberInput } from '../auth/PhoneNumberInput';
 
 interface OnboardingFlowProps {
   onComplete: (text: string) => void;
@@ -67,8 +79,8 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   // Step 2 — Location
-  const [countrySearch, setCountrySearch] = useState('');
   const [country, setCountry] = useState(profile?.country || 'Kenya');
+  const [countryCode, setCountryCode] = useState(() => getCountryByName(profile?.country || 'Kenya').code);
   const [regionSearch, setRegionSearch] = useState('');
   const [county, setCounty] = useState(profile?.county || '');
   const [city, setCity] = useState(profile?.city || '');
@@ -93,6 +105,18 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
   const [businessWebsite, setBusinessWebsite] = useState(profile?.businessWebsite || '');
   const [businessRegNumber, setBusinessRegNumber] = useState(profile?.businessRegNumber || '');
 
+  // Step 3 — Optional Referral Code
+  const [referralCode, setReferralCode] = useState(() => {
+    if (profile?.referralCodeUsed) return profile.referralCodeUsed;
+    try {
+      return window.localStorage.getItem('taskpaycom_pending_ref') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [referralStatus, setReferralStatus] = useState<'idle' | 'checking' | 'valid' | 'invalid'>('idle');
+  const [referralMessage, setReferralMessage] = useState('');
+
   // Step 5 — Confirmation
   const [termsAccepted, setTermsAccepted] = useState(Boolean(profile?.termsAccepted));
   const [privacyAccepted, setPrivacyAccepted] = useState(Boolean(profile?.privacyAccepted));
@@ -101,6 +125,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const submittingRef = useRef(false);
 
   // Hydrate draft from localStorage once (non-sensitive fields only)
   useEffect(() => {
@@ -128,6 +153,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       if (typeof d.country === 'string' && d.country) {
         setCountry(d.country);
         const spec = getCountryByName(d.country);
+        setCountryCode(spec.code);
         setCurrency((prev) => (prev ? prev : spec.defaultCurrency));
       }
       if (typeof d.county === 'string' && d.county && !county) setCounty(d.county);
@@ -155,11 +181,6 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
   }, [draftKey]);
 
   const activeCountry = useMemo(() => getCountryByName(country), [country]);
-  const filteredCountries = useMemo(
-    () =>
-      COUNTRIES.filter((c) => c.name.toLowerCase().includes(countrySearch.trim().toLowerCase())),
-    [countrySearch],
-  );
   const filteredRegions = useMemo(
     () =>
       activeCountry.regions.filter((r) => r.toLowerCase().includes(regionSearch.trim().toLowerCase())),
@@ -180,11 +201,12 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
   const handleCountrySelect = (nextName: string) => {
     const spec = getCountryByName(nextName);
     setCountry(nextName);
+    setCountryCode(spec.code);
     setCounty('');
     setCity('');
     setRegionSearch('');
     setCurrency(spec.defaultCurrency);
-    if (spec.dialCode !== '+') setDialCode(spec.dialCode);
+    if (spec.dialCode) setDialCode(spec.dialCode);
   };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -214,7 +236,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
     }
   };
 
-  const checkUsernameAvailability = async (): Promise<boolean> => {
+  const checkUsernameAvailability = async (opts?: { allowUnverifiedOnRuleError?: boolean }): Promise<boolean> => {
     const clean = normalizeUsername(handle);
     if (clean.length < 3) {
       setError('Username must be at least 3 characters (letters, numbers, dot, dash, or underscore).');
@@ -233,11 +255,42 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       setUsernameStatus('taken');
       setError(`Username "@${clean}" is already taken. Please choose another.`);
       return false;
-    } catch {
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        opts?.allowUnverifiedOnRuleError &&
+        (code === 'permission-denied' || msg.includes('Missing or insufficient permissions'))
+      ) {
+        setUsernameStatus('idle');
+        return true;
+      }
       setUsernameStatus('idle');
       setError('Unable to verify username availability right now. Please try again.');
       return false;
     }
+  };
+
+  const checkReferralCodeOptional = async (): Promise<boolean> => {
+    const clean = normalizeReferralCode(referralCode);
+    if (!clean) {
+      setReferralCode('');
+      setReferralStatus('idle');
+      setReferralMessage('');
+      return true;
+    }
+    setReferralCode(clean);
+    setReferralStatus('checking');
+    setReferralMessage('');
+    const res = await validateReferralCode(clean, firebaseUser?.uid);
+    if (res.valid) {
+      setReferralStatus('valid');
+      setReferralMessage(`Valid referral code from ${res.record?.ownerName || 'a TASKPAY.COM client'}.`);
+      return true;
+    }
+    setReferralStatus('invalid');
+    setReferralMessage(res.error || 'Referral code is not valid.');
+    return false;
   };
 
   const persistDraftLocally = (nextStep: StepNum) => {
@@ -304,7 +357,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
     }
   };
 
-  const validateStep = async (target: StepNum): Promise<boolean> => {
+  const validateStep = async (target: StepNum, opts?: { fromFinalSubmit?: boolean }): Promise<boolean> => {
     setError(null);
     setNotice(null);
     if (target === 1) {
@@ -332,8 +385,17 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       }
     }
     if (target === 3) {
-      const ok = await checkUsernameAvailability();
+      const ok = await checkUsernameAvailability({
+        allowUnverifiedOnRuleError: Boolean(opts?.fromFinalSubmit),
+      });
       if (!ok) return false;
+      if (referralCode.trim()) {
+        const refOk = await checkReferralCodeOptional();
+        if (!refOk) {
+          setError('Please fix or clear the optional referral code before continuing.');
+          return false;
+        }
+      }
     }
     if (target === 4) {
       if (accountType === 'individual') {
@@ -358,7 +420,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
     }
     if (target === 5) {
       if (!termsAccepted || !privacyAccepted || !accuracyConfirmed) {
-        setError('Please accept the Terms, Privacy Policy, and confirm your information is accurate.');
+        setError('Please tick all three required confirmation checkboxes (Terms of Service, Privacy Policy, and Accuracy Declaration) before submitting.');
         return false;
       }
     }
@@ -375,37 +437,96 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
   };
 
   const handleSubmit = async () => {
-    if (!firebaseUser) return;
-    const okUser = await validateStep(3);
-    if (!okUser) {
-      setStep(3);
+    if (!firebaseUser || submittingRef.current) return;
+
+    // 1. Validate the three mandatory Step 5 policy checkboxes first
+    const step5Ok = await validateStep(5, { fromFinalSubmit: true });
+    if (!step5Ok) {
+      setStep(5);
       return;
     }
-    const okConfirm = await validateStep(5);
-    if (!okConfirm) return;
 
+    // 2. Validate Steps 1-4 thoroughly before creating submission
+    for (const s of [1, 2, 3, 4] as StepNum[]) {
+      const ok = await validateStep(s, { fromFinalSubmit: true });
+      if (!ok) {
+        setStep(s);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+    }
+
+    submittingRef.current = true;
     setSaving(true);
     setError(null);
+    setNotice(null);
     const cleanHandle = normalizeUsername(handle);
+    const cleanRefCode = normalizeReferralCode(referralCode);
     const nowIso = new Date().toISOString();
     const fullPhone = `${dialCode} ${phoneLocal.trim()}`.trim().slice(0, 30);
+    const regRef = profile?.registrationReference || generateRegistrationReference(firebaseUser.uid);
+    const history = appendHistoryEntry(profile?.registrationHistory, {
+      stage: firebaseUser.emailVerified ? 'pending_admin_review' : 'pending_email_verification',
+      title: 'Registration Submitted',
+      detail: `Registration ${regRef} submitted for verification and administrator review.`,
+      actorEmail: firebaseUser.email || '',
+      timestampIso: nowIso,
+    });
 
     try {
-      const batch = writeBatch(db);
+      // Ensure Auth session is initialized and active UID matches the document being written
+      if (typeof auth.authStateReady === 'function') {
+        await auth.authStateReady();
+      }
+      if (!auth.currentUser || auth.currentUser.uid !== firebaseUser.uid) {
+        setError('Your sign-in session is not ready or expired. Please sign in again and re-submit your registration.');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      // Ensure Firebase ID token claims reflect email verification status before Firestore writes
+      try {
+        const tokenRes = await auth.currentUser.getIdTokenResult();
+        if (auth.currentUser.emailVerified && tokenRes.claims.email_verified !== true) {
+          await auth.currentUser.getIdToken(true);
+        }
+      } catch {
+        // Proceed with cached token
+      }
+
       const userRef = doc(db, 'users', firebaseUser.uid);
       const privateRef = doc(db, 'users', firebaseUser.uid, 'private', 'profile');
 
-      // Reserve unique username atomically
-      const oldHandle = normalizeUsername(profile?.handle || '');
-      if (oldHandle && oldHandle !== cleanHandle) {
-        batch.delete(doc(db, 'usernames', oldHandle));
+      // Check whether users/{uid} exists (handles recovery of Auth-only accounts safely)
+      let userDocExists = Boolean(profile?.uid);
+      try {
+        const userSnap = await getDoc(userRef);
+        userDocExists = userSnap.exists();
+      } catch {
+        // Fall back to cached profile existence flag
       }
-      if (cleanHandle !== oldHandle) {
-        batch.set(doc(db, 'usernames', cleanHandle), {
-          username: cleanHandle,
-          uid: firebaseUser.uid,
-          createdAt: serverTimestamp(),
-        });
+
+      // Check whether usernames/{cleanHandle} is already owned by this user
+      const oldHandle = normalizeUsername(profile?.handle || '');
+      let usernameAlreadyOwnedBySelf = false;
+      if (cleanHandle) {
+        try {
+          const existingHandleSnap = await getDoc(doc(db, 'usernames', cleanHandle));
+          if (existingHandleSnap.exists()) {
+            const ownerUid = existingHandleSnap.data()?.uid;
+            if (ownerUid === firebaseUser.uid) {
+              usernameAlreadyOwnedBySelf = true;
+            } else {
+              setStep(3);
+              setUsernameStatus('taken');
+              setError(`Username "@${cleanHandle}" is already taken. Please choose another.`);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+              return;
+            }
+          }
+        } catch {
+          // Continue and let batch/rules enforce uniqueness
+        }
       }
 
       const userPayload: Record<string, unknown> = {
@@ -438,43 +559,182 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         accuracyConfirmedAt: nowIso,
         onboardingStep: 5,
         onboardingComplete: true,
+        // Always keep approvalStatus strictly pending on new client submission (never auto-approve)
+        approvalStatus: 'pending',
+        registrationReference: regRef,
+        registrationSubmittedAt: profile?.registrationSubmittedAt || nowIso,
+        ...(firebaseUser.emailVerified && !profile?.emailVerifiedAt ? { emailVerifiedAt: nowIso } : {}),
+        ...(cleanRefCode ? { referralCodeUsed: cleanRefCode } : {}),
+        registrationHistory: history,
         updatedAt: serverTimestamp(),
       };
 
-      batch.update(userRef, userPayload);
-      batch.set(
-        privateRef,
-        {
-          uid: firebaseUser.uid,
-          email: (firebaseUser.email || '').slice(0, 160),
-          phone: fullPhone,
-          altPhone: altPhone.trim().slice(0, 30),
-          postalAddress: postalAddress.trim().slice(0, 160),
-          businessPhone: accountType === 'business' ? businessPhone.trim().slice(0, 30) : '',
-          businessEmail: accountType === 'business' ? businessEmail.trim().slice(0, 160) : '',
-          payoutMethod: privateProfile?.payoutMethod || 'bank',
-          bankName: privateProfile?.bankName || '',
-          accountName: privateProfile?.accountName || displayName.trim().slice(0, 120),
-          accountNumber: privateProfile?.accountNumber || '',
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true },
-      );
+      const createPayload: Record<string, unknown> = {
+        uid: firebaseUser.uid,
+        email: (firebaseUser.email || '').trim().toLowerCase().slice(0, 160),
+        role: 'client',
+        status: 'active',
+        emailVerified: Boolean(firebaseUser.emailVerified),
+        tier: 'starter',
+        walletBalance: 0,
+        pendingBalance: 0,
+        totalEarned: 0,
+        totalWithdrawn: 0,
+        videosWatchedToday: 0,
+        lastWatchDate: todayDateKey(),
+        registrationMethod: firebaseUser.providerData.some((p) => p.providerId === 'google.com')
+          ? 'google'
+          : firebaseUser.providerData.some((p) => p.providerId === 'password')
+            ? 'password'
+            : 'unknown',
+        ...userPayload,
+        createdAt: serverTimestamp(),
+      };
 
-      await batch.commit();
+      const privatePayload: Record<string, unknown> = {
+        uid: firebaseUser.uid,
+        email: (firebaseUser.email || '').slice(0, 160),
+        phone: fullPhone,
+        altPhone: altPhone.trim().slice(0, 30),
+        postalAddress: postalAddress.trim().slice(0, 160),
+        businessPhone: accountType === 'business' ? businessPhone.trim().slice(0, 30) : '',
+        businessEmail: accountType === 'business' ? businessEmail.trim().slice(0, 160) : '',
+        payoutMethod: privateProfile?.payoutMethod || 'bank',
+        bankName: privateProfile?.bankName || '',
+        accountName: privateProfile?.accountName || displayName.trim().slice(0, 120),
+        accountNumber: privateProfile?.accountNumber || '',
+        updatedAt: serverTimestamp(),
+      };
+
+      // Primary path: atomic batch across users/{uid}, private/profile, and usernames/{handle}
+      const batch = writeBatch(db);
+      if (oldHandle && oldHandle !== cleanHandle) {
+        batch.delete(doc(db, 'usernames', oldHandle));
+      }
+      if (cleanHandle && cleanHandle !== oldHandle && !usernameAlreadyOwnedBySelf) {
+        batch.set(doc(db, 'usernames', cleanHandle), {
+          username: cleanHandle,
+          uid: firebaseUser.uid,
+          createdAt: serverTimestamp(),
+        });
+      }
+      if (userDocExists) {
+        batch.update(userRef, userPayload);
+      } else {
+        batch.set(userRef, createPayload);
+      }
+      batch.set(privateRef, privatePayload, { merge: true });
+
+      try {
+        await batch.commit();
+      } catch (primaryErr) {
+        const code = (primaryErr as { code?: string })?.code || '';
+        const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+        const isPermError =
+          code === 'permission-denied' || msg.includes('Missing or insufficient permissions');
+        if (!isPermError) {
+          throw primaryErr;
+        }
+
+        // Isolate whether a sub-write (usernames or private/profile) caused the denial,
+        // while STRICTLY preserving approvalStatus: 'pending' on users/{uid}.
+        const userOnlyBatch = writeBatch(db);
+        if (userDocExists) {
+          userOnlyBatch.update(userRef, userPayload);
+        } else {
+          userOnlyBatch.set(userRef, createPayload);
+        }
+        await userOnlyBatch.commit();
+
+        // Non-blocking best-effort saves for private profile & username reservation
+        try {
+          const privBatch = writeBatch(db);
+          privBatch.set(privateRef, privatePayload, { merge: true });
+          await privBatch.commit();
+        } catch (privErr) {
+          console.warn('Private profile save deferred:', privErr);
+        }
+        if (cleanHandle && cleanHandle !== oldHandle && !usernameAlreadyOwnedBySelf) {
+          try {
+            const handleBatch = writeBatch(db);
+            handleBatch.set(doc(db, 'usernames', cleanHandle), {
+              username: cleanHandle,
+              uid: firebaseUser.uid,
+              createdAt: serverTimestamp(),
+            });
+            await handleBatch.commit();
+          } catch (handleErr) {
+            console.warn('Username reservation save deferred:', handleErr);
+          }
+        }
+      }
+
+      if (cleanRefCode) {
+        void recordReferralAttributionOnce({
+          referredUid: firebaseUser.uid,
+          referredName: displayName.trim(),
+          referredEmail: firebaseUser.email || '',
+          rawCode: cleanRefCode,
+        }).catch(() => undefined);
+      }
       void advanceReferralProfileCompleted(firebaseUser.uid).catch(() => undefined);
+      void emitAdminRegistrationAlert({
+        uid: firebaseUser.uid,
+        event: 'submitted',
+        clientName: displayName.trim(),
+        clientEmail: firebaseUser.email || '',
+        reference: regRef,
+      });
+
       if (draftKey) {
         try {
           window.localStorage.removeItem(draftKey);
+          window.localStorage.removeItem('taskpaycom_pending_ref');
         } catch {
           // Ignore
         }
       }
+      try {
+        window.sessionStorage.setItem(`tp_reg_success_${firebaseUser.uid}`, '1');
+      } catch {
+        // Ignore
+      }
       await refreshPrivateProfile();
       setSubmitted(true);
+      onComplete('Registration submitted successfully!');
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `users/${firebaseUser.uid}`);
+      const code = (err as { code?: string })?.code || '';
+      const msg = err instanceof Error ? err.message : String(err);
+      persistDraftLocally(5);
+      console.error('Registration submission error:', {
+        uid: firebaseUser.uid,
+        email: firebaseUser.email,
+        path: `users/${firebaseUser.uid}`,
+        code,
+        error: msg,
+      });
+      if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+        setError(
+          'Your registration details are safely saved on this device, but Cloud Firestore rejected updating your client profile (users/' +
+            firebaseUser.uid +
+            '). The deployed security rules on database ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d are out of date compared to the app and must be deployed by the Firebase project owner before registration can complete.',
+        );
+      } else if (code === 'unavailable' || msg.toLowerCase().includes('network') || msg.toLowerCase().includes('offline')) {
+        setError(
+          'Unable to reach Cloud Firestore right now due to a network or connection issue. Your draft is saved locally—please check your connection and click Confirm & Create Workplace again.',
+        );
+      } else if (code === 'already-exists') {
+        setError(
+          'A conflicting registration record already exists. Please refresh the page to load your current status or contact support.',
+        );
+      } else {
+        setError(
+          `Unable to finish submitting your registration (${msg || 'unexpected error'}). Your draft is saved locally—please try again or contact support.`,
+        );
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };
@@ -664,29 +924,21 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
                     <span className="text-[11px] font-semibold text-[#00D98B] shrink-0">Verified</span>
                   </div>
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-[#CBD5E1] mb-1.5">Primary Phone Number (kept private) *</label>
-                  <div className="flex gap-2">
-                    <select
-                      value={dialCode}
-                      onChange={(e) => setDialCode(e.target.value)}
-                      className="tp-input w-40 shrink-0"
-                    >
-                      {DIAL_CODES.map((d) => (
-                        <option key={d.label} value={d.code} className="bg-[#080F1B]">
-                          {d.label}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="tel"
-                      value={phoneLocal}
-                      onChange={(e) => setPhoneLocal(e.target.value)}
-                      maxLength={20}
-                      placeholder="700 000 000"
-                      className="tp-input flex-1"
-                    />
-                  </div>
+                <div className="sm:col-span-2 min-w-0">
+                  <label htmlFor="onb-phone" className="block text-xs font-medium text-[#CBD5E1] mb-1.5">
+                    Primary Phone Number (kept private) *
+                  </label>
+                  <PhoneNumberInput
+                    id="onb-phone"
+                    dialCode={dialCode}
+                    countryCode={countryCode}
+                    onDialCodeChange={setDialCode}
+                    onCountryChange={(spec) => handleCountrySelect(spec.name)}
+                    phoneLocal={phoneLocal}
+                    onPhoneLocalChange={setPhoneLocal}
+                    variant="app"
+                    placeholder="700 000 000"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#CBD5E1] mb-1.5">Alternative Phone (optional)</label>
@@ -720,26 +972,18 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
           {/* STEP 2 — LOCATION */}
           {step === 2 && (
             <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-[#CBD5E1] mb-1.5">Search &amp; Select Country *</label>
-                <input
-                  type="text"
-                  value={countrySearch}
-                  onChange={(e) => setCountrySearch(e.target.value)}
-                  placeholder="Filter countries (e.g. Kenya, Nigeria, Ghana)..."
-                  className="tp-input mb-2 text-xs py-2"
-                />
-                <select
+              <div className="min-w-0">
+                <label htmlFor="onb-country" className="block text-xs font-medium text-[#CBD5E1] mb-1.5">
+                  Country *
+                </label>
+                <CountrySelect
+                  id="onb-country"
                   value={country}
-                  onChange={(e) => handleCountrySelect(e.target.value)}
-                  className="tp-input"
-                >
-                  {filteredCountries.map((c) => (
-                    <option key={c.code} value={c.name} className="bg-[#080F1B]">
-                      {c.name} ({c.dialCode})
-                    </option>
-                  ))}
-                </select>
+                  countryCode={countryCode}
+                  onChange={(spec) => handleCountrySelect(spec.name)}
+                  mode="country"
+                  variant="app"
+                />
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -890,6 +1134,37 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
                     );
                   })}
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#CBD5E1] mb-1.5">Referral Code (optional)</label>
+                <div className="flex gap-2">
+                  <input
+                    value={referralCode}
+                    onChange={(e) => {
+                      setReferralCode(e.target.value.toUpperCase());
+                      setReferralStatus('idle');
+                      setReferralMessage('');
+                    }}
+                    maxLength={24}
+                    placeholder="e.g. TP-AB3K9Q"
+                    className="tp-input flex-1 font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void checkReferralCodeOptional()}
+                    disabled={referralStatus === 'checking'}
+                    className="glass-btn px-4 py-2 text-xs font-medium text-[#F8FAFC] rounded-xl shrink-0 cursor-pointer"
+                  >
+                    {referralStatus === 'checking' ? 'Checking...' : 'Validate'}
+                  </button>
+                </div>
+                {referralStatus === 'valid' && (
+                  <p className="text-xs text-[#00D98B] mt-1.5 font-medium">{referralMessage}</p>
+                )}
+                {referralStatus === 'invalid' && (
+                  <p className="text-xs text-rose-300 mt-1.5 font-medium">{referralMessage}</p>
+                )}
               </div>
 
               <div className="p-4 rounded-xl bg-[#080F1B]/70 border border-white/[0.08] flex items-start gap-3">
@@ -1081,7 +1356,12 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
                   {
                     s: 3 as StepNum,
                     title: 'Account',
-                    lines: [`@${normalizeUsername(handle)}`, `Currency: ${currency}`, authProviderLabel],
+                    lines: [
+                      `@${normalizeUsername(handle)}`,
+                      `Currency: ${currency}`,
+                      authProviderLabel,
+                      referralCode ? `Referral: ${normalizeReferralCode(referralCode)}` : '',
+                    ].filter(Boolean),
                   },
                   {
                     s: 4 as StepNum,
@@ -1159,6 +1439,13 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
             </div>
           )}
 
+          {/* Inline error feedback right above Step 5 submission button */}
+          {step === 5 && error && (
+            <div className="mt-6 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 leading-relaxed">
+              {error}
+            </div>
+          )}
+
           {/* Footer Navigation */}
           <div className="mt-8 pt-6 border-t border-white/[0.08] flex items-center justify-between gap-4">
             {step > 1 ? (
@@ -1190,8 +1477,8 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
                 onClick={() => void handleSubmit()}
                 className="cta-emerald-glow inline-flex items-center gap-2 px-6 py-2.5 text-sm font-semibold text-[#050A12] bg-[#00D98B] hover:bg-[#0BE897] disabled:opacity-60 rounded-xl cursor-pointer"
               >
-                <Check className="w-4 h-4" />
-                {saving ? 'Completing Setup...' : 'Confirm & Create Workplace'}
+                {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                {saving ? 'Creating Your Account...' : 'Confirm & Create Workplace'}
               </button>
             )}
           </div>

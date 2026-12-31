@@ -25,12 +25,15 @@ import { SubscriptionsView } from './components/client/SubscriptionsView';
 import { MembershipActivationView } from './components/client/MembershipActivationView';
 import { ReferAndEarnView } from './components/client/ReferAndEarnView';
 import { ReviewsSupportView } from './components/client/ReviewsSupportView';
+import { RegistrationSuccessPage } from './components/client/RegistrationSuccessPage';
+import { RegistrationStatusView } from './components/client/RegistrationStatusView';
 import { ClientSectionGate } from './components/client/ClientSectionGate';
 import { StaffWorkplace } from './components/staff/StaffWorkplace';
 import { AdminWorkplace } from './components/admin/AdminWorkplace';
 import { AdminShell, type AdminTab } from './components/admin/AdminShell';
 import { AdminOverview } from './components/admin/AdminOverview';
 import { ClientManagement } from './components/admin/ClientManagement';
+import { ClientRegistrationManagement } from './components/admin/ClientRegistrationManagement';
 import { MarketplaceControl } from './components/admin/MarketplaceControl';
 import { AcademicMarketplaceAdmin } from './components/admin/AcademicMarketplaceAdmin';
 import { VideoOperations } from './components/admin/VideoOperations';
@@ -40,9 +43,23 @@ import { MembershipManagementAdmin } from './components/admin/MembershipManageme
 import { ReferralManagementAdmin } from './components/admin/ReferralManagementAdmin';
 import { ClientComplianceView } from './components/client/ClientComplianceView';
 import { loadClientActiveRestriction } from './lib/compliance';
-import { computeEffectiveMembershipStatus, loadClientMembershipBundle } from './lib/membership';
+import {
+  DEFAULT_MEMBERSHIP_SETTINGS,
+  computeEffectiveMembershipStatus,
+} from './lib/membership';
+import {
+  computeRegistrationState,
+  emitAdminRegistrationAlert,
+  getRegistrationReference,
+  hasSeenWorkplaceWelcome,
+  markWorkplaceWelcomeSeen,
+  recordEmailVerifiedTimestamp,
+} from './lib/registration';
+import { doc, onSnapshot } from 'firebase/firestore';
+import { db } from './lib/firebase';
+import { CheckCircle2, CreditCard, LogOut } from 'lucide-react';
 import type { ClientRestrictionRecord } from './types/compliance';
-import type { MembershipSettings } from './types/membershipReferral';
+import type { ClientMembershipRecord, MembershipSettings } from './types/membershipReferral';
 import { FinanceControlCentre } from './components/admin/FinanceControlCentre';
 import { CommercialControl } from './components/admin/CommercialControl';
 import { CommsAndSupport } from './components/admin/CommsAndSupport';
@@ -69,6 +86,9 @@ function AppInner() {
     isSuperAdmin,
     isAdmin,
     isStaff,
+    authError,
+    refreshAccount,
+    signOut,
   } = useAuth();
 
   const [pathname, setPathname] = useState<string>(() => normalizePath(window.location.pathname));
@@ -76,6 +96,14 @@ function AppInner() {
   const [clientTab, setClientTab] = useState<ClientTab>('dashboard');
   const [adminTab, setAdminTab] = useState<AdminTab>('overview');
   const [activeRestriction, setActiveRestriction] = useState<ClientRestrictionRecord | null>(null);
+  const [clientMembership, setClientMembership] = useState<ClientMembershipRecord | null>(null);
+  const [membershipSettings, setMembershipSettings] = useState<MembershipSettings>({
+    ...DEFAULT_MEMBERSHIP_SETTINGS,
+  });
+  const [membershipLoaded, setMembershipLoaded] = useState(false);
+  const [showRegSuccess, setShowRegSuccess] = useState(false);
+  const [gatedView, setGatedView] = useState<'status' | 'activation'>('status');
+  const [dismissedWelcome, setDismissedWelcome] = useState(false);
   const [membershipBanner, setMembershipBanner] = useState<{
     settings: MembershipSettings;
     status: string;
@@ -200,37 +228,104 @@ function AppInner() {
     if (!authReady || !firebaseUser) {
       setActiveRestriction(null);
       setMembershipBanner(null);
+      setClientMembership(null);
+      setMembershipLoaded(false);
+      setShowRegSuccess(false);
       return;
     }
+    try {
+      setShowRegSuccess(window.sessionStorage.getItem(`tp_reg_success_${firebaseUser.uid}`) === '1');
+    } catch {
+      setShowRegSuccess(false);
+    }
+
     let cancelled = false;
     void loadClientActiveRestriction(firebaseUser.uid).then((res) => {
       if (!cancelled) setActiveRestriction(res);
     });
-    if (role === 'client') {
-      void loadClientMembershipBundle(firebaseUser.uid)
-        .then((bundle) => {
-          if (cancelled) return;
-          if (!bundle.settings.activationRequired) {
-            setMembershipBanner(null);
-            return;
-          }
-          const eff = computeEffectiveMembershipStatus(bundle.membership, bundle.settings);
-          if (eff.status === 'AWAITING_PAYMENT' || eff.status === 'EXPIRED') {
-            setMembershipBanner({ settings: bundle.settings, status: eff.status });
-          } else {
-            setMembershipBanner(null);
-          }
-        })
-        .catch(() => {
-          if (!cancelled) setMembershipBanner(null);
-        });
-    } else {
+
+    if (role !== 'client') {
       setMembershipBanner(null);
+      setMembershipLoaded(true);
+      return () => {
+        cancelled = true;
+      };
     }
+
+    let latestMem: ClientMembershipRecord | null = null;
+    let latestSettings: MembershipSettings = { ...DEFAULT_MEMBERSHIP_SETTINGS };
+    const syncBanner = () => {
+      if (cancelled) return;
+      if (!latestSettings.activationRequired) {
+        setMembershipBanner(null);
+        return;
+      }
+      const eff = computeEffectiveMembershipStatus(
+        latestMem,
+        latestSettings,
+        profile?.registrationSubmittedAt || undefined,
+      );
+      if (eff.status === 'AWAITING_PAYMENT' || eff.status === 'EXPIRED') {
+        setMembershipBanner({ settings: latestSettings, status: eff.status });
+      } else {
+        setMembershipBanner(null);
+      }
+    };
+
+    const unsubMem = onSnapshot(
+      doc(db, 'clientMemberships', firebaseUser.uid),
+      (snap) => {
+        latestMem = snap.exists() ? (snap.data() as ClientMembershipRecord) : null;
+        if (!cancelled) {
+          setClientMembership(latestMem);
+          setMembershipLoaded(true);
+          syncBanner();
+        }
+      },
+      () => {
+        if (!cancelled) setMembershipLoaded(true);
+      },
+    );
+    const unsubSettings = onSnapshot(
+      doc(db, 'membershipSettings', 'default'),
+      (snap) => {
+        if (snap.exists()) {
+          latestSettings = {
+            ...DEFAULT_MEMBERSHIP_SETTINGS,
+            ...(snap.data() as Partial<MembershipSettings>),
+          };
+          if (!cancelled) {
+            setMembershipSettings(latestSettings);
+            syncBanner();
+          }
+        }
+      },
+      () => undefined,
+    );
+
     return () => {
       cancelled = true;
+      unsubMem();
+      unsubSettings();
     };
-  }, [authReady, firebaseUser, pathname, role, clientTab]);
+  }, [authReady, firebaseUser, role, profile?.registrationSubmittedAt]);
+
+  // Persist emailVerifiedAt timestamp & notify admin review queue once verified
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !profile || role !== 'client') return;
+    if (firebaseUser.emailVerified && profile.onboardingComplete && !profile.emailVerifiedAt) {
+      void recordEmailVerifiedTimestamp(firebaseUser.uid);
+      if (profile.approvalStatus === 'pending') {
+        void emitAdminRegistrationAlert({
+          uid: firebaseUser.uid,
+          event: 'verified',
+          clientName: profile.displayName || 'Client',
+          clientEmail: firebaseUser.email || '',
+          reference: getRegistrationReference(profile),
+        });
+      }
+    }
+  }, [authReady, firebaseUser, profile, role]);
 
   if (!authReady) {
     return (
@@ -424,6 +519,50 @@ function AppInner() {
   }
 
   if (!profile || isLoginRoute) {
+    if (!profile && authError && !isLoginRoute) {
+      return (
+        <div className="min-h-screen bg-[#050A12] text-[#F8FAFC] flex flex-col relative overflow-x-clip">
+          <AmbientBackdrop />
+          <header className="sticky top-0 z-20 glass-nav px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+            <BrandMark variant="public" />
+            <span className="text-xs text-[#94A3B8] truncate max-w-[220px]">
+              {firebaseUser.email}
+            </span>
+          </header>
+          <main className="relative z-10 flex-1 flex items-center justify-center px-4 py-12">
+            <div className="w-full max-w-lg glass-panel rounded-2xl p-8 space-y-5 text-center border border-rose-500/30">
+              <div className="w-12 h-12 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-300 flex items-center justify-center mx-auto">
+                <LogOut className="w-6 h-6" />
+              </div>
+              <h1 className="tp-page-title text-[#F8FAFC]">Account Profile Recovery Needed</h1>
+              <p className="text-xs text-rose-200 bg-rose-500/10 border border-rose-500/25 rounded-xl p-3.5 leading-relaxed text-left">
+                {authError}
+              </p>
+              <p className="text-xs text-[#94A3B8] leading-relaxed">
+                Your Firebase Authentication login succeeded, so no duplicate account will be created. Once Firestore permissions are updated, click Retry Account Sync to complete loading your profile.
+              </p>
+              <div className="flex flex-col sm:flex-row gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void refreshAccount()}
+                  className="cta-emerald-glow flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#050A12] bg-[#00D98B] hover:bg-[#0BE897] rounded-xl cursor-pointer"
+                >
+                  Retry Account Sync
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void signOut()}
+                  className="glass-btn flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-[#CBD5E1] hover:text-[#F8FAFC] rounded-xl cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  Sign out
+                </button>
+              </div>
+            </div>
+          </main>
+        </div>
+      );
+    }
     return (
       <div className="min-h-screen bg-[#050A12] text-[#F8FAFC] flex flex-col items-center justify-center gap-4 relative overflow-hidden">
         <AmbientBackdrop />
@@ -454,6 +593,12 @@ function AppInner() {
             <ClientManagement
               onToast={showToast}
               onOpenSettings={() => setAdminTab('commercial_registration')}
+            />
+          )}
+          {adminTab === 'registration_management' && (
+            <ClientRegistrationManagement
+              onToast={showToast}
+              onOpenActivationSettings={() => setAdminTab('membership_mgmt')}
             />
           )}
           {adminTab === 'reviews' && (
@@ -658,11 +803,138 @@ function AppInner() {
   if (!profile.onboardingComplete && role === 'client') {
     return (
       <>
-        <OnboardingFlow onComplete={(msg) => showToast('success', msg)} />
+        <OnboardingFlow
+          onComplete={(msg) => {
+            setShowRegSuccess(true);
+            showToast('success', msg);
+          }}
+        />
         <Toast toast={toast} onDismiss={() => setToast(null)} />
       </>
     );
   }
+
+  // Enforce the 7 mandatory Workplace Access conditions for non-legacy clients
+  const regState =
+    role === 'client'
+      ? computeRegistrationState({
+          firebaseEmailVerified: Boolean(firebaseUser.emailVerified),
+          profile,
+          membership: clientMembership,
+          membershipSettings,
+        })
+      : null;
+
+  if (role === 'client' && showRegSuccess) {
+    return (
+      <>
+        <RegistrationSuccessPage
+          onViewStatus={() => {
+            try {
+              window.sessionStorage.removeItem(`tp_reg_success_${firebaseUser.uid}`);
+            } catch {
+              // ignore
+            }
+            setShowRegSuccess(false);
+            setGatedView('status');
+            setClientTab('registration_status');
+          }}
+          onContactSupport={() => navigate('/contact')}
+          onEnterWorkplace={
+            regState?.workplaceGranted
+              ? () => {
+                  try {
+                    window.sessionStorage.removeItem(`tp_reg_success_${firebaseUser.uid}`);
+                  } catch {
+                    // ignore
+                  }
+                  setShowRegSuccess(false);
+                  setClientTab('dashboard');
+                }
+              : undefined
+          }
+          onToast={showToast}
+        />
+        <Toast toast={toast} onDismiss={() => setToast(null)} />
+      </>
+    );
+  }
+
+  if (role === 'client' && regState && !regState.isLegacy && membershipLoaded && !regState.workplaceGranted) {
+    const showActivationScreen =
+      (gatedView === 'activation' || search.includes('activationPayRef=')) &&
+      profile.approvalStatus === 'approved' &&
+      membershipSettings.activationRequired;
+
+    if (showActivationScreen) {
+      return (
+        <>
+          <div className="min-h-screen bg-[#050A12] text-[#F8FAFC] flex flex-col relative overflow-x-clip">
+            <AmbientBackdrop />
+            <header className="sticky top-0 z-20 glass-nav px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+              <BrandMark />
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setGatedView('status')}
+                  className="glass-btn px-3 py-1.5 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] rounded-xl cursor-pointer"
+                >
+                  Registration Status
+                </button>
+                <button
+                  type="button"
+                  onClick={signOut}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                  Sign out
+                </button>
+              </div>
+            </header>
+            <main className="relative z-10 flex-1 max-w-5xl w-full mx-auto px-4 py-8 space-y-5">
+              <div className="rounded-2xl p-4 bg-amber-500/12 border border-amber-500/35 flex items-start gap-3">
+                <CreditCard className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+                <div className="text-xs text-amber-100">
+                  <p className="font-bold text-[#F8FAFC]">Activate Your TASKPAY.COM Account</p>
+                  <p className="mt-0.5 text-amber-200/90">
+                    Your registration is approved. Complete your verified Paystack monthly activation payment ({membershipSettings.currency} {membershipSettings.monthlyFee}) to unlock full access to the Client Workplace.
+                  </p>
+                </div>
+              </div>
+              <MembershipActivationView
+                search={search}
+                onNavigate={navigate}
+                onToast={showToast}
+              />
+            </main>
+          </div>
+          <Toast toast={toast} onDismiss={() => setToast(null)} />
+        </>
+      );
+    }
+
+    return (
+      <>
+        <RegistrationStatusView
+          standalone={true}
+          onOpenActivation={
+            profile.approvalStatus === 'approved' && membershipSettings.activationRequired
+              ? () => setGatedView('activation')
+              : undefined
+          }
+          onContactSupport={() => navigate('/contact')}
+          onToast={showToast}
+        />
+        <Toast toast={toast} onDismiss={() => setToast(null)} />
+      </>
+    );
+  }
+
+  const shouldShowWelcome =
+    role === 'client' &&
+    Boolean(regState?.workplaceGranted) &&
+    !dismissedWelcome &&
+    !hasSeenWorkplaceWelcome(profile);
 
   return (
     <>
@@ -672,6 +944,34 @@ function AppInner() {
         onOpenAdmin={() => navigate(ROLE_ROUTES[role])}
         onOpenHome={() => navigate('/')}
       >
+        {shouldShowWelcome && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <div className="fixed inset-0 bg-[#050A12]/80 backdrop-blur-sm" />
+            <div className="relative w-full max-w-md glass-panel rounded-2xl p-8 text-center space-y-5 border border-[#00D98B]/30">
+              <div className="w-16 h-16 rounded-2xl bg-[#00D98B]/15 border border-[#00D98B]/30 text-[#00D98B] flex items-center justify-center mx-auto">
+                <CheckCircle2 className="w-8 h-8" />
+              </div>
+              <div className="space-y-2">
+                <h2 className="tp-page-title text-[#F8FAFC]">Welcome to Your TASKPAY.COM Workplace!</h2>
+                <p className="text-sm text-[#94A3B8] leading-relaxed">
+                  {membershipSettings.activationRequired
+                    ? 'Your account has passed email verification, administrator approval, and activation requirements. Everything is ready for you.'
+                    : 'Your account has passed email verification and administrator approval. Everything is ready for you.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDismissedWelcome(true);
+                  void markWorkplaceWelcomeSeen(firebaseUser.uid);
+                }}
+                className="cta-emerald-glow w-full inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-[#00D98B] hover:bg-[#0BE897] text-[#050A12] text-sm font-bold cursor-pointer"
+              >
+                Enter My Workplace
+              </button>
+            </div>
+          </div>
+        )}
         {activeRestriction && clientTab !== 'compliance' && (
           <div className="mb-5 rounded-2xl bg-rose-500/12 border border-rose-500/35 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="text-xs text-rose-200">
@@ -708,7 +1008,14 @@ function AppInner() {
             </button>
           </div>
         )}
-        {clientTab === 'compliance' ? (
+        {clientTab === 'registration_status' ? (
+          <RegistrationStatusView
+            standalone={false}
+            onOpenActivation={() => setClientTab('membership')}
+            onContactSupport={() => setClientTab('support')}
+            onToast={showToast}
+          />
+        ) : clientTab === 'compliance' ? (
           <ClientComplianceView
             onToast={showToast}
             onContactSupport={() => setClientTab('support')}

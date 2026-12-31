@@ -195,25 +195,41 @@
   box-shadow: 0 0 38px -2px #00d98b99, 0 14px 28px -10px #00d98b73, inset 0 1px #fff6;
 }
 
-.tp-input {
-  width: 100%;
-  border-radius: 0.75rem;
-  background-color: #080f1b;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  padding: 0.625rem 0.95rem;
-  font-size: 0.9375rem;
-  color: #f8fafc;
-  transition: border-color 0.18s ease, box-shadow 0.18s ease;
-}
+@layer components {
+  .tp-input {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
+    border-radius: 0.75rem;
+    background-color: #080f1b;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    padding: 0.625rem 0.95rem;
+    font-size: 0.9375rem;
+    color: #f8fafc;
+    caret-color: #00d98b;
+    color-scheme: dark;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease;
+  }
 
-.tp-input::placeholder {
-  color: #64748b;
-}
+  .tp-input::placeholder {
+    color: #64748b;
+  }
 
-.tp-input:focus {
-  outline: none;
-  border-color: #00d98b;
-  box-shadow: 0 0 0 2px rgba(0, 217, 139, 0.2);
+  .tp-input:focus {
+    outline: none;
+    border-color: #00d98b;
+    box-shadow: 0 0 0 2px rgba(0, 217, 139, 0.2);
+  }
+
+  .tp-input:-webkit-autofill,
+  .tp-input:-webkit-autofill:hover,
+  .tp-input:-webkit-autofill:focus {
+    -webkit-box-shadow: 0 0 0 1000px #080f1b inset;
+    -webkit-text-fill-color: #f8fafc;
+    caret-color: #00d98b;
+    border-color: rgba(255, 255, 255, 0.14);
+    transition: background-color 5000s ease-in-out 0s;
+  }
 }
 
 .subtle-grid {
