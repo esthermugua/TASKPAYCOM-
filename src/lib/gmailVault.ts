@@ -1,5 +1,5 @@
 import { GoogleAuthProvider, reauthenticateWithPopup } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { ACTIVE_FIREBASE_CONFIG } from '../config/firebaseEnv';
 import { auth, GMAIL_SCOPES, gmailProvider } from './firebase';
 import type { EmailFolderId } from '../config/gmail';
 import type {
@@ -124,7 +124,7 @@ export async function authorizeGmailAccountPopup(options?: {
   expectedEmail?: string;
   loginHint?: string;
 }): Promise<{ accessToken: string; email: string; historyId: string; expiresAt: number }> {
-  const clientId = firebaseConfig.oAuthClientId;
+  const clientId = ACTIVE_FIREBASE_CONFIG.oAuthClientId;
   const scopeStr = GMAIL_SCOPES.join(' ');
   const hint = (options?.loginHint || options?.expectedEmail || '').trim() || undefined;
 

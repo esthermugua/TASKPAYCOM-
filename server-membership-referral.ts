@@ -1,77 +1,18 @@
 import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
 
+import {
+  verifyCallerIsAdmin,
+  verifyFirebaseBearerToken,
+} from './server-firebase-config';
+
 const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY || '';
 const APP_URL = process.env.APP_URL || 'http://localhost:3000';
 const RECEIPT_SECRET = process.env.MEMBERSHIP_RECEIPT_SECRET || PAYSTACK_SECRET_KEY || crypto.randomBytes(32).toString('hex');
-const FIREBASE_PROJECT_ID = process.env.VITE_FIREBASE_PROJECT_ID || 'gen-lang-client-0564635569';
 
-const GOOGLE_CERTS_URL =
-  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
-
-let certCache: { certs: Record<string, string>; expiresAt: number } | null = null;
 const processedPaymentRefs = new Map<string, { status: string; amountMinor: number; currency: string; atIso: string }>();
 
-async function getGoogleCerts(): Promise<Record<string, string>> {
-  if (certCache && Date.now() < certCache.expiresAt) return certCache.certs;
-  const resp = await fetch(GOOGLE_CERTS_URL);
-  if (!resp.ok) throw new Error('Unable to fetch Firebase public signing certificates.');
-  const certs = (await resp.json()) as Record<string, string>;
-  certCache = { certs, expiresAt: Date.now() + 60 * 60 * 1000 };
-  return certs;
-}
-
-interface VerifiedFirebaseUser {
-  uid: string;
-  email: string;
-  emailVerified: boolean;
-}
-
-async function verifyBearerToken(req: Request): Promise<VerifiedFirebaseUser | null> {
-  const authHeader = String(req.headers.authorization || '');
-  if (!authHeader.startsWith('Bearer ')) return null;
-  const token = authHeader.slice(7).trim();
-  const parts = token.split('.');
-  if (parts.length !== 3) return null;
-
-  try {
-    const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as {
-      alg?: string;
-      kid?: string;
-    };
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
-      iss?: string;
-      aud?: string;
-      sub?: string;
-      exp?: number;
-      email?: string;
-      email_verified?: boolean;
-    };
-
-    if (header.alg !== 'RS256' || !header.kid) return null;
-    if (payload.aud !== FIREBASE_PROJECT_ID) return null;
-    if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) return null;
-    if (!payload.sub || !payload.exp || payload.exp * 1000 < Date.now()) return null;
-
-    const certs = await getGoogleCerts();
-    const pem = certs[header.kid];
-    if (!pem) return null;
-
-    const verifier = crypto.createVerify('RSA-SHA256');
-    verifier.update(`${parts[0]}.${parts[1]}`);
-    verifier.end();
-    const valid = verifier.verify(pem, Buffer.from(parts[2], 'base64url'));
-    if (!valid) return null;
-
-    return {
-      uid: payload.sub,
-      email: String(payload.email || '').toLowerCase(),
-      emailVerified: Boolean(payload.email_verified),
-    };
-  } catch {
-    return null;
-  }
-}
+const verifyBearerToken = verifyFirebaseBearerToken;
 
 /**
  * Exact UTC calendar-month addition (never assumes every month has 30 days).
@@ -142,6 +83,12 @@ export function registerMembershipAndReferralRoutes(app: Express) {
       defaultMonthlyFee: 96,
       defaultCurrency: 'KES',
       billingRule: 'calendar_month',
+      mpesaCollectionsStatus: PAYSTACK_SECRET_KEY.startsWith('sk_live_')
+        ? 'requires_paystack_kenya_verification'
+        : 'unconfigured',
+      mpesaTransfersStatus: 'requires_paystack_live_approval',
+      persistentWebhookIdempotency: false,
+      note: 'Webhook idempotency uses in-memory storage in standalone Express; enable persistent Firestore idempotency via Cloud Functions or Admin SDK on a user-owned project.',
     });
   });
 
@@ -338,11 +285,16 @@ export function registerMembershipAndReferralRoutes(app: Express) {
     });
   });
 
-  // Signed receipt generator for idempotent referral reward crediting
+  // Signed receipt generator for idempotent referral reward crediting (Admin / Super Admin only)
   app.post('/api/referrals/sign-reward', async (req: Request, res: Response) => {
     const caller = await verifyBearerToken(req);
     if (!caller || !caller.emailVerified) {
       res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const roleCheck = await verifyCallerIsAdmin(caller);
+    if (!roleCheck.isAdmin) {
+      res.status(403).json({ error: 'Only authorized administrators can sign referral reward approvals.' });
       return;
     }
     const { referrerUid, referredUid, amount, currency } = req.body as {
@@ -351,13 +303,21 @@ export function registerMembershipAndReferralRoutes(app: Express) {
       amount?: number;
       currency?: string;
     };
-    if (!referrerUid || !referredUid || referrerUid === referredUid) {
-      res.status(400).json({ error: 'Invalid referral pair (self-referrals are blocked).' });
+    const numericAmount = Number(amount);
+    if (
+      !referrerUid ||
+      !referredUid ||
+      referrerUid === referredUid ||
+      !Number.isFinite(numericAmount) ||
+      numericAmount <= 0 ||
+      numericAmount > 500
+    ) {
+      res.status(400).json({ error: 'Invalid referral pair or reward amount (self-referrals are blocked).' });
       return;
     }
-    const payload = `${referrerUid}|${referredUid}|${Number(amount || 0).toFixed(2)}|${String(currency || 'USD').toUpperCase()}`;
+    const payload = `${referrerUid}|${referredUid}|${numericAmount.toFixed(2)}|${String(currency || 'USD').toUpperCase()}`;
     const signature = crypto.createHmac('sha256', RECEIPT_SECRET).update(payload).digest('hex');
-    res.json({ signature, issuedAtIso: new Date().toISOString() });
+    res.json({ signature, approvedBy: caller.email, issuedAtIso: new Date().toISOString() });
   });
 
   // Honest transactional email provider readiness for registration lifecycle messages

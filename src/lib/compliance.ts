@@ -401,7 +401,7 @@ export async function notifyAdminsHonest(params: {
       id,
       channel: 'email',
       eventType: params.eventType,
-      recipient: res.recipient || params.recipient || 'tderiv35@gmail.com',
+      recipient: res.recipient || params.recipient || 'admin@taskpay.com',
       caseReference: params.caseReference || '',
       subject: params.subject.slice(0, 160),
       status: res.status || 'failed',

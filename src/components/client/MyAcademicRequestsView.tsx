@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { authedFetch } from '../../lib/apiAuth';
 import {
   AlertTriangle,
   ArrowRight,
@@ -84,7 +85,7 @@ export function MyAcademicRequestsView({
       if (!cleanRef || !uid) return;
       setBusyId(req.id);
       try {
-        const response = await fetch('/api/academic-payments/verify', {
+        const response = await authedFetch('/api/academic-payments/verify', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -156,7 +157,7 @@ export function MyAcademicRequestsView({
     }
     setBusyId(req.id);
     try {
-      const response = await fetch('/api/academic-payments/initialize', {
+      const response = await authedFetch('/api/academic-payments/initialize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

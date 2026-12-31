@@ -171,7 +171,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       // Proceed with current token; Firestore error handling below will surface any denial
     }
-    const isBootstrappedOwner = isVerified && email === BRAND.bootstrappedSuperAdminEmail;
+    const isBootstrappedOwner =
+      isVerified &&
+      Boolean(BRAND.bootstrappedSuperAdminEmail) &&
+      email === BRAND.bootstrappedSuperAdminEmail;
     const userRef = doc(db, 'users', user.uid);
 
     let pendingInvite: RoleInvite | null = null;
@@ -817,7 +820,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setAuthError(
           'Database permission denied for your user profile (users/' +
             auth.currentUser.uid +
-            '). Ensure the latest firestore.rules are deployed to ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d.',
+            '). Ensure the latest firestore.rules are deployed to the configured Firestore database.',
         );
       } else {
         setAuthError('Unable to synchronize your account profile right now. Please try again.');
@@ -828,6 +831,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const isVerifiedOwner =
     !!firebaseUser &&
     firebaseUser.emailVerified === true &&
+    Boolean(BRAND.bootstrappedSuperAdminEmail) &&
     (firebaseUser.email || '').toLowerCase() === BRAND.bootstrappedSuperAdminEmail;
 
   const role: UserRole = isVerifiedOwner ? 'super_admin' : profile?.role || 'client';

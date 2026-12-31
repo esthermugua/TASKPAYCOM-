@@ -639,6 +639,7 @@ service cloud.firestore {
         && (
           incoming().role != 'client' || (
             (!('approvalStatus' in incoming()) || incoming().approvalStatus == 'pending')
+            && (!('emailVerified' in incoming()) || incoming().emailVerified == request.auth.token.email_verified)
             && (!('activationPaid' in incoming()) || incoming().activationPaid == false)
             && (!('outstandingFeeUsd' in incoming()) || incoming().outstandingFeeUsd == 0)
             && (!('membershipStatus' in incoming()) || incoming().membershipStatus == 'pending')
@@ -706,6 +707,7 @@ service cloud.firestore {
             ])) ||
           // Tier 2A: Self onboarding, profile & login timestamp update (cannot alter role/status/approvalStatus/permissions)
           (isOwner(userId)
+            && (!('emailVerified' in incoming().diff(existing()).affectedKeys()) || incoming().emailVerified == request.auth.token.email_verified)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'preferredName', 'handle', 'photoURL', 'gender',
               'country', 'county', 'city', 'locationType', 'accountType', 'occupation',
@@ -723,11 +725,14 @@ service cloud.firestore {
           // Tier 2A-Reg: Client initial onboarding submission, idempotent pending retry, OR resubmission of requested corrections ONLY
           (isOwner(userId)
             && existing().role == 'client'
+            && existing().status in ['active', 'pending']
             && incoming().approvalStatus == 'pending'
+            && (!('emailVerified' in incoming().diff(existing()).affectedKeys()) || incoming().emailVerified == request.auth.token.email_verified)
             && (
-              (existing().onboardingComplete == false && incoming().onboardingComplete == true) ||
-              (existing().approvalStatus == 'pending' && incoming().onboardingComplete == true) ||
-              (existing().approvalStatus == 'changes_requested')
+              ((!('onboardingComplete' in existing()) || existing().onboardingComplete == false) && incoming().onboardingComplete == true) ||
+              (!('approvalStatus' in existing()) && incoming().onboardingComplete == true) ||
+              ('approvalStatus' in existing() && existing().approvalStatus == 'pending' && incoming().onboardingComplete == true) ||
+              ('approvalStatus' in existing() && existing().approvalStatus == 'changes_requested')
             )
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'preferredName', 'handle', 'photoURL', 'gender',

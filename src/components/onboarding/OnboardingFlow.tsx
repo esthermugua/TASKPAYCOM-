@@ -484,37 +484,88 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         return;
       }
 
-      // Ensure Firebase ID token claims reflect email verification status before Firestore writes
+      // Reload Auth user once in case verification link was just clicked in another tab
       try {
-        const tokenRes = await auth.currentUser.getIdTokenResult();
-        if (auth.currentUser.emailVerified && tokenRes.claims.email_verified !== true) {
-          await auth.currentUser.getIdToken(true);
-        }
+        await auth.currentUser.reload();
       } catch {
-        // Proceed with cached token
+        // Proceed with current session state if reload is temporarily unavailable
+      }
+      const activeUser = auth.currentUser;
+      if (!activeUser || activeUser.uid !== firebaseUser.uid) {
+        setError('Your sign-in session is not ready or expired. Please sign in again and re-submit your registration.');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      if (!activeUser.emailVerified) {
+        persistDraftLocally(5);
+        setError(
+          'Please verify your email address before submitting your registration. Open the verification link sent to your inbox, then click Confirm & Create Workplace again. Your details are safely saved on this device.',
+        );
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
       }
 
-      const userRef = doc(db, 'users', firebaseUser.uid);
-      const privateRef = doc(db, 'users', firebaseUser.uid, 'private', 'profile');
+      // Ensure Firebase ID token claims reflect email_verified: true before Firestore rules evaluate it
+      try {
+        const tokenRes = await activeUser.getIdTokenResult();
+        if (tokenRes.claims.email_verified !== true) {
+          await activeUser.getIdToken(true);
+        }
+      } catch {
+        await activeUser.getIdToken(true);
+      }
 
-      // Check whether users/{uid} exists (handles recovery of Auth-only accounts safely)
+      const userRef = doc(db, 'users', activeUser.uid);
+      const privateRef = doc(db, 'users', activeUser.uid, 'private', 'profile');
+
+      // Check whether users/{uid} exists (handles recovery of Auth-only accounts without duplicating profiles)
       let userDocExists = Boolean(profile?.uid);
+      let existingUserData: Record<string, unknown> | null = profile ? (profile as unknown as Record<string, unknown>) : null;
       try {
         const userSnap = await getDoc(userRef);
         userDocExists = userSnap.exists();
-      } catch {
-        // Fall back to cached profile existence flag
+        existingUserData = userSnap.exists() ? (userSnap.data() as Record<string, unknown>) : null;
+      } catch (readErr) {
+        if (!profile?.uid) {
+          throw readErr;
+        }
       }
 
+      const effectiveRegRef =
+        (typeof existingUserData?.registrationReference === 'string' && existingUserData.registrationReference) ||
+        regRef;
+      const effectiveSubmittedAt =
+        (typeof existingUserData?.registrationSubmittedAt === 'string' && existingUserData.registrationSubmittedAt) ||
+        profile?.registrationSubmittedAt ||
+        nowIso;
+      const effectiveEmailVerifiedAt =
+        (typeof existingUserData?.emailVerifiedAt === 'string' && existingUserData.emailVerifiedAt) ||
+        profile?.emailVerifiedAt ||
+        nowIso;
+      const effectiveHistory = appendHistoryEntry(
+        Array.isArray(existingUserData?.registrationHistory)
+          ? (existingUserData.registrationHistory as typeof history)
+          : profile?.registrationHistory,
+        {
+          stage: 'pending_admin_review',
+          title: 'Registration Submitted',
+          detail: `Registration ${effectiveRegRef} submitted for verification and administrator review.`,
+          actorEmail: activeUser.email || '',
+          timestampIso: nowIso,
+        },
+      );
+
       // Check whether usernames/{cleanHandle} is already owned by this user
-      const oldHandle = normalizeUsername(profile?.handle || '');
+      const oldHandle = normalizeUsername(
+        (typeof existingUserData?.handle === 'string' ? existingUserData.handle : profile?.handle) || '',
+      );
       let usernameAlreadyOwnedBySelf = false;
       if (cleanHandle) {
         try {
           const existingHandleSnap = await getDoc(doc(db, 'usernames', cleanHandle));
           if (existingHandleSnap.exists()) {
             const ownerUid = existingHandleSnap.data()?.uid;
-            if (ownerUid === firebaseUser.uid) {
+            if (ownerUid === activeUser.uid) {
               usernameAlreadyOwnedBySelf = true;
             } else {
               setStep(3);
@@ -529,7 +580,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         }
       }
 
-      const userPayload: Record<string, unknown> = {
+      const coreUserFields: Record<string, unknown> = {
         displayName: displayName.trim().slice(0, 100),
         preferredName: preferredName.trim().slice(0, 60),
         handle: cleanHandle.slice(0, 40),
@@ -559,22 +610,26 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         accuracyConfirmedAt: nowIso,
         onboardingStep: 5,
         onboardingComplete: true,
-        // Always keep approvalStatus strictly pending on new client submission (never auto-approve)
-        approvalStatus: 'pending',
-        registrationReference: regRef,
-        registrationSubmittedAt: profile?.registrationSubmittedAt || nowIso,
-        ...(firebaseUser.emailVerified && !profile?.emailVerifiedAt ? { emailVerifiedAt: nowIso } : {}),
-        ...(cleanRefCode ? { referralCodeUsed: cleanRefCode } : {}),
-        registrationHistory: history,
+        emailVerified: true,
         updatedAt: serverTimestamp(),
       };
 
-      const createPayload: Record<string, unknown> = {
-        uid: firebaseUser.uid,
-        email: (firebaseUser.email || '').trim().toLowerCase().slice(0, 160),
+      const userPayload: Record<string, unknown> = {
+        ...coreUserFields,
+        // Always keep approvalStatus strictly pending on new client submission (never auto-approve)
+        approvalStatus: 'pending',
+        registrationReference: effectiveRegRef,
+        registrationSubmittedAt: effectiveSubmittedAt,
+        emailVerifiedAt: effectiveEmailVerifiedAt,
+        ...(cleanRefCode ? { referralCodeUsed: cleanRefCode } : {}),
+        registrationHistory: effectiveHistory,
+      };
+
+      const baseCreateFields: Record<string, unknown> = {
+        uid: activeUser.uid,
+        email: (activeUser.email || '').trim().toLowerCase().slice(0, 160),
         role: 'client',
         status: 'active',
-        emailVerified: Boolean(firebaseUser.emailVerified),
         tier: 'starter',
         walletBalance: 0,
         pendingBalance: 0,
@@ -582,18 +637,28 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         totalWithdrawn: 0,
         videosWatchedToday: 0,
         lastWatchDate: todayDateKey(),
-        registrationMethod: firebaseUser.providerData.some((p) => p.providerId === 'google.com')
-          ? 'google'
-          : firebaseUser.providerData.some((p) => p.providerId === 'password')
-            ? 'password'
-            : 'unknown',
-        ...userPayload,
+        ...coreUserFields,
+        approvalStatus: 'pending',
         createdAt: serverTimestamp(),
       };
 
+      const createPayload: Record<string, unknown> = {
+        ...baseCreateFields,
+        registrationMethod: activeUser.providerData.some((p) => p.providerId === 'google.com')
+          ? 'google'
+          : activeUser.providerData.some((p) => p.providerId === 'password')
+            ? 'password'
+            : 'unknown',
+        registrationReference: effectiveRegRef,
+        registrationSubmittedAt: effectiveSubmittedAt,
+        emailVerifiedAt: effectiveEmailVerifiedAt,
+        ...(cleanRefCode ? { referralCodeUsed: cleanRefCode } : {}),
+        registrationHistory: effectiveHistory,
+      };
+
       const privatePayload: Record<string, unknown> = {
-        uid: firebaseUser.uid,
-        email: (firebaseUser.email || '').slice(0, 160),
+        uid: activeUser.uid,
+        email: (activeUser.email || '').slice(0, 160),
         phone: fullPhone,
         altPhone: altPhone.trim().slice(0, 30),
         postalAddress: postalAddress.trim().slice(0, 160),
@@ -614,7 +679,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       if (cleanHandle && cleanHandle !== oldHandle && !usernameAlreadyOwnedBySelf) {
         batch.set(doc(db, 'usernames', cleanHandle), {
           username: cleanHandle,
-          uid: firebaseUser.uid,
+          uid: activeUser.uid,
           createdAt: serverTimestamp(),
         });
       }
@@ -638,13 +703,50 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
 
         // Isolate whether a sub-write (usernames or private/profile) caused the denial,
         // while STRICTLY preserving approvalStatus: 'pending' on users/{uid}.
-        const userOnlyBatch = writeBatch(db);
-        if (userDocExists) {
-          userOnlyBatch.update(userRef, userPayload);
-        } else {
-          userOnlyBatch.set(userRef, createPayload);
+        try {
+          const userOnlyBatch = writeBatch(db);
+          if (userDocExists) {
+            userOnlyBatch.update(userRef, userPayload);
+          } else {
+            userOnlyBatch.set(userRef, createPayload);
+          }
+          await userOnlyBatch.commit();
+        } catch (userOnlyErr) {
+          const uCode = (userOnlyErr as { code?: string })?.code || '';
+          const uMsg = userOnlyErr instanceof Error ? userOnlyErr.message : String(userOnlyErr);
+          const isUserPermError =
+            uCode === 'permission-denied' || uMsg.includes('Missing or insufficient permissions');
+          if (!isUserPermError) {
+            throw userOnlyErr;
+          }
+
+          // Safe fallback for older deployed Firestore rules that omit newer optional metadata fields:
+          // - On update: only run when server doc ALREADY has role === 'client' and approvalStatus === 'pending'
+          //   so omitting unchanged approvalStatus never turns a new client into a legacy approved account.
+          // - On create: keep approvalStatus: 'pending' and drop only optional metadata fields.
+          const existingAlreadyPendingClient =
+            userDocExists &&
+            existingUserData?.role === 'client' &&
+            existingUserData?.approvalStatus === 'pending';
+
+          if (existingAlreadyPendingClient) {
+            const legacyUpdateBatch = writeBatch(db);
+            legacyUpdateBatch.update(userRef, coreUserFields);
+            await legacyUpdateBatch.commit();
+            console.warn(
+              'Client registration completed using core fields; deploy latest firestore.rules to enable registration history and reference metadata.',
+            );
+          } else if (!userDocExists) {
+            const legacyCreateBatch = writeBatch(db);
+            legacyCreateBatch.set(userRef, baseCreateFields);
+            await legacyCreateBatch.commit();
+            console.warn(
+              'Client profile created using core fields; deploy latest firestore.rules to enable registration history and reference metadata.',
+            );
+          } else {
+            throw userOnlyErr;
+          }
         }
-        await userOnlyBatch.commit();
 
         // Non-blocking best-effort saves for private profile & username reservation
         try {
@@ -659,7 +761,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
             const handleBatch = writeBatch(db);
             handleBatch.set(doc(db, 'usernames', cleanHandle), {
               username: cleanHandle,
-              uid: firebaseUser.uid,
+              uid: activeUser.uid,
               createdAt: serverTimestamp(),
             });
             await handleBatch.commit();
@@ -717,7 +819,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         setError(
           'Your registration details are safely saved on this device, but Cloud Firestore rejected updating your client profile (users/' +
             firebaseUser.uid +
-            '). The deployed security rules on database ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d are out of date compared to the app and must be deployed by the Firebase project owner before registration can complete.',
+            '). The deployed security rules on the configured Firestore database are out of date compared to the app and must be deployed by the Firebase project owner before registration can complete.',
         );
       } else if (code === 'unavailable' || msg.toLowerCase().includes('network') || msg.toLowerCase().includes('offline')) {
         setError(

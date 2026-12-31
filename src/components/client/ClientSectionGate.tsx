@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { authedFetch } from '../../lib/apiAuth';
 import {
   doc,
   getDoc,
@@ -205,7 +206,7 @@ export function ClientSectionGate({
         const expectedAmount = cfg ? getEffectiveSectionAmount(cfg) : 0;
         const expectedCurrency = cfg?.currency || 'KES';
 
-        const response = await fetch('/api/section-payments/verify', {
+        const response = await authedFetch('/api/section-payments/verify', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -347,7 +348,7 @@ export function ClientSectionGate({
     );
 
     try {
-      const response = await fetch('/api/section-payments/initialize', {
+      const response = await authedFetch('/api/section-payments/initialize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

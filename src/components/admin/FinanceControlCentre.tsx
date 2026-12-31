@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { authedFetch } from '../../lib/apiAuth';
 import {
   collection,
   doc,
@@ -162,9 +163,9 @@ export function FinanceControlCentre({ initialSection, onToast }: FinanceControl
       if (!statusJson.configured) return;
 
       const [txRes, trRes, rfRes] = await Promise.all([
-        fetch('/api/paystack/transactions?perPage=50'),
-        fetch('/api/paystack/transfers'),
-        fetch('/api/paystack/refunds'),
+        authedFetch('/api/paystack/transactions?perPage=50'),
+        authedFetch('/api/paystack/transfers'),
+        authedFetch('/api/paystack/refunds'),
       ]);
       if (txRes.ok) {
         const j = (await txRes.json()) as { transactions?: unknown[] };

@@ -6,11 +6,9 @@ import { GoogleGenAI } from '@google/genai';
 // Server-side cryptographic helpers (no hardcoded secrets)
 // ---------------------------------------------------------------------------
 
-const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0564635569';
+import { getFirebaseProjectId, getSuperAdminEmails } from './server-firebase-config';
 const SESSION_SIGNING_SECRET =
   process.env.VIDEO_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
-
-const SUPER_ADMIN_EMAILS = new Set(['tderiv35@gmail.com']);
 
 const GOOGLE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
@@ -69,12 +67,14 @@ async function verifyFirebaseBearerToken(req: Request): Promise<VerifiedAuthUser
       iat?: number;
     };
 
+    const projectId = getFirebaseProjectId();
+    if (!projectId) return null;
     if (header.alg !== 'RS256' || !header.kid) return null;
     const nowSec = Math.floor(Date.now() / 1000);
     if (!payload.exp || payload.exp <= nowSec) return null;
     if (payload.iat && payload.iat > nowSec + 300) return null;
-    if (payload.aud !== FIREBASE_PROJECT_ID) return null;
-    if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) return null;
+    if (payload.aud !== projectId) return null;
+    if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
 
     const uid = payload.sub || payload.user_id || '';
     if (!uid) return null;
@@ -90,11 +90,12 @@ async function verifyFirebaseBearerToken(req: Request): Promise<VerifiedAuthUser
     if (!sigOk) return null;
 
     const email = String(payload.email || '').toLowerCase();
+    const emailVerified = Boolean(payload.email_verified);
     return {
       uid,
       email,
-      emailVerified: Boolean(payload.email_verified),
-      isSuperAdmin: SUPER_ADMIN_EMAILS.has(email),
+      emailVerified,
+      isSuperAdmin: emailVerified && getSuperAdminEmails().has(email),
     };
   } catch {
     return null;

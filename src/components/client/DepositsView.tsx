@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import { ArrowDownLeft, CheckCircle2, CreditCard, RefreshCw } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
+import { authedFetch } from '../../lib/apiAuth';
 import { useAuth } from '../../contexts/AuthContext';
 import { CURRENCY_CONFIG } from '../../config/brand';
 import { formatDateTime, formatMoney, makeId, makeReference } from '../../lib/format';
@@ -82,7 +83,7 @@ export function DepositsView({ onToast }: DepositsViewProps) {
     const amountMinor = Math.round(converted * 100);
 
     try {
-      const res = await fetch('/api/paystack/initialize', {
+      const res = await authedFetch('/api/paystack/initialize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -171,7 +172,7 @@ export function DepositsView({ onToast }: DepositsViewProps) {
   const verifyWithBackend = async (refCode: string) => {
     setVerifyingRef(refCode);
     try {
-      const res = await fetch(`/api/paystack/verify/${encodeURIComponent(refCode)}`);
+      const res = await authedFetch(`/api/paystack/verify/${encodeURIComponent(refCode)}`);
       const data = await res.json();
       if (!res.ok) {
         onToast('error', data?.error || 'Verification failed.');

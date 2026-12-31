@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { authedFetch } from '../../lib/apiAuth';
 import {
   collection,
   getDocs,
@@ -399,7 +400,7 @@ export function SectionAccessControl({ onToast }: SectionAccessControlProps) {
     if (!firebaseUser) return;
     setVerifyingRef(payment.reference);
     try {
-      const resp = await fetch('/api/section-payments/verify', {
+      const resp = await authedFetch('/api/section-payments/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

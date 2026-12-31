@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { authedFetch } from '../../lib/apiAuth';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -307,7 +308,7 @@ export function AcademicMarketplacePage({
       }
 
       // Paid service: initialize Paystack checkout strictly on server
-      const payResponse = await fetch('/api/academic-payments/initialize', {
+      const payResponse = await authedFetch('/api/academic-payments/initialize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -366,7 +367,7 @@ export function AcademicMarketplacePage({
     setVerifying(true);
     setPaymentNotice(null);
     try {
-      const response = await fetch('/api/academic-payments/verify', {
+      const response = await authedFetch('/api/academic-payments/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

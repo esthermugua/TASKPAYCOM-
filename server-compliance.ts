@@ -2,10 +2,9 @@ import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
 
-const FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0564635569';
+import { getFirebaseProjectId, getSuperAdminEmails } from './server-firebase-config';
 const GOOGLE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
-const SUPER_ADMIN_EMAILS = new Set(['tderiv35@gmail.com']);
 
 let certCache: { certs: Record<string, string>; expiresAt: number } | null = null;
 
@@ -38,10 +37,12 @@ async function verifyToken(req: Request): Promise<{ uid: string; email: string; 
       email?: string;
       exp?: number;
     };
+    const projectId = getFirebaseProjectId();
+    if (!projectId) return null;
     if (header.alg !== 'RS256' || !header.kid) return null;
     if (!payload.exp || payload.exp <= Math.floor(Date.now() / 1000)) return null;
-    if (payload.aud !== FIREBASE_PROJECT_ID) return null;
-    if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) return null;
+    if (payload.aud !== projectId) return null;
+    if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
     const certs = await fetchCerts();
     const cert = certs[header.kid];
     if (!cert) return null;
@@ -53,7 +54,7 @@ async function verifyToken(req: Request): Promise<{ uid: string; email: string; 
     return {
       uid: payload.sub || payload.user_id || '',
       email,
-      isSuperAdmin: SUPER_ADMIN_EMAILS.has(email),
+      isSuperAdmin: getSuperAdminEmails().has(email),
     };
   } catch {
     return null;
@@ -553,7 +554,7 @@ Text: ${rawText.slice(0, 3000)}`,
         },
         body: JSON.stringify({
           from: process.env.EMAIL_FROM || 'compliance@taskpay.com',
-          to: [String(recipient || 'tderiv35@gmail.com')],
+          to: [String(recipient || process.env.COMPLIANCE_ALERT_EMAIL || process.env.EMAIL_FROM || 'compliance@taskpay.com')],
           subject: String(subject || 'TASKPAY.COM Policy & Compliance Alert').slice(0, 160),
           text: String(body || '').slice(0, 4000),
         }),

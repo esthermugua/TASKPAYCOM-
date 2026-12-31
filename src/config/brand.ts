@@ -5,7 +5,11 @@ export const BRAND = {
   publicTagline: 'Work Smarter. Complete Tasks. Earn More.',
   supportEmail: 'support@taskpaycom.com',
   publicSupportEmail: 'support@taskpay.com',
-  bootstrappedSuperAdminEmail: 'tderiv35@gmail.com',
+  bootstrappedSuperAdminEmail: (
+    (import.meta.env as Record<string, string | undefined>).VITE_SUPER_ADMIN_EMAIL || ''
+  )
+    .trim()
+    .toLowerCase(),
   minWithdrawalUsd: 5,
 } as const;
 

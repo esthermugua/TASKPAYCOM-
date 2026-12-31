@@ -13,11 +13,18 @@ interface FirebaseWebConfig {
   firestoreDatabaseId?: string;
 }
 
+import {
+  getFirestoreBaseUrl,
+  getSuperAdminEmails,
+} from './server-firebase-config';
+
 const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
-const firebaseConfig = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as FirebaseWebConfig;
-const DATABASE_ID = firebaseConfig.firestoreDatabaseId || '(default)';
-const FIRESTORE_BASE = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${DATABASE_ID}/documents`;
-const SUPER_ADMIN_EMAIL = 'tderiv35@gmail.com';
+const fallbackCfg = fs.existsSync(configPath)
+  ? (JSON.parse(fs.readFileSync(configPath, 'utf-8')) as FirebaseWebConfig)
+  : ({} as FirebaseWebConfig);
+const FIREBASE_WEB_API_KEY =
+  (process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || fallbackCfg.apiKey || '').trim();
+const FIRESTORE_BASE = getFirestoreBaseUrl();
 const GMAIL_API = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 
@@ -304,7 +311,7 @@ async function verifyFirebaseCaller(req: Request): Promise<VerifiedCaller | null
   if (!idToken) return null;
 
   const lookupRes = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_WEB_API_KEY)}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -326,14 +333,16 @@ async function verifyFirebaseCaller(req: Request): Promise<VerifiedCaller | null
   const userRes = await fetch(`${FIRESTORE_BASE}/users/${encodeURIComponent(uid)}`, {
     headers: { Authorization: `Bearer ${idToken}` },
   });
-  let role: VerifiedCaller['role'] = email === SUPER_ADMIN_EMAIL ? 'super_admin' : 'client';
+  const superAdmins = getSuperAdminEmails();
+  const isEnvSuperAdmin = superAdmins.has(email);
+  let role: VerifiedCaller['role'] = isEnvSuperAdmin ? 'super_admin' : 'client';
   let status = 'active';
   if (userRes.ok) {
     const docData = (await userRes.json()) as { fields?: Record<string, FirestoreValue> };
     const fields = docData.fields || {};
     const fsRole = fromFsValue(fields.role) as VerifiedCaller['role'] | undefined;
     const fsStatus = fromFsValue(fields.status) as string | undefined;
-    if (fsRole) role = email === SUPER_ADMIN_EMAIL ? 'super_admin' : fsRole;
+    if (fsRole) role = isEnvSuperAdmin ? 'super_admin' : fsRole;
     if (fsStatus) status = fsStatus;
   }
 
@@ -344,7 +353,7 @@ async function verifyFirebaseCaller(req: Request): Promise<VerifiedCaller | null
     idToken,
     role,
     status,
-    isSuperAdmin: role === 'super_admin' || email === SUPER_ADMIN_EMAIL,
+    isSuperAdmin: role === 'super_admin' || isEnvSuperAdmin,
   };
 }
 

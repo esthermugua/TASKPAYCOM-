@@ -2,10 +2,13 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { ACTIVE_FIREBASE_CONFIG, ACTIVE_FIRESTORE_DATABASE_ID } from '../config/firebaseEnv';
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const app = initializeApp(ACTIVE_FIREBASE_CONFIG);
+export const db =
+  ACTIVE_FIRESTORE_DATABASE_ID && ACTIVE_FIRESTORE_DATABASE_ID !== '(default)'
+    ? getFirestore(app, ACTIVE_FIRESTORE_DATABASE_ID)
+    : getFirestore(app);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 export const googleProvider = new GoogleAuthProvider();

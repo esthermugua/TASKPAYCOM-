@@ -11,22 +11,49 @@ service firebase.storage {
       return request.auth != null && request.auth.token.email_verified == true;
     }
 
-    function isSuperAdminEmail() {
-      return isSignedIn() && request.auth.token.email.lower() == 'tderiv35@gmail.com';
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function isAdminOrStaff() {
-      return isSuperAdminEmail() || (
-        isSignedIn() &&
-        firestore.exists(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)) &&
-        firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)).data.role in ['staff', 'admin', 'super_admin']
+    function isOwner(userId) {
+      return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // NOTE: Before deploying to your brand-new independent TASKPAY-PRODUCTION
+    // project, verify your database ID below. Standard new Firebase projects use
+    // "(default)". Never point this at another website's Firestore database.
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        (
+          firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid)) &&
+          firestore.get(/databases/(default)/documents/admins/$(request.auth.uid)).data.role == 'super_admin'
+        ) || (
+          firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) &&
+          firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'super_admin' &&
+          firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.status == 'active'
+        )
       );
     }
 
-    function isAllowedAcademicFile() {
+    function isAdminOrStaff() {
+      return isSuperAdmin() || (
+        isSignedIn() &&
+        firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) &&
+        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role in ['staff', 'admin', 'super_admin'] &&
+        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.status == 'active'
+      );
+    }
+
+    function isAllowedDocumentFile() {
       return request.resource.size > 0
         && request.resource.size <= 10 * 1024 * 1024
-        && request.resource.contentType.matches('^(application/pdf|application/msword|application/vnd\\.openxmlformats-officedocument\\.(wordprocessingml\\.document|spreadsheetml\\.sheet|presentationml\\.presentation)|application/vnd\\.ms-excel|text/plain|text/csv|image/png|image/jpeg)$');
+        && request.resource.contentType.matches('^(application/pdf|application/msword|application/vnd\\.openxmlformats-officedocument\\.(wordprocessingml\\.document|spreadsheetml\\.sheet|presentationml\\.presentation)|application/vnd\\.ms-excel|text/plain|text/csv|image/png|image/jpeg|image/webp)$');
+    }
+
+    function isAllowedProfileImage() {
+      return request.resource.size > 0
+        && request.resource.size <= 3 * 1024 * 1024
+        && request.resource.contentType.matches('^(image/png|image/jpeg|image/webp)$');
     }
 
     function isAllowedPartnerLogo() {
@@ -35,18 +62,39 @@ service firebase.storage {
         && request.resource.contentType.matches('^(image/png|image/jpeg|image/webp|image/svg\\+xml)$');
     }
 
+    // Client profile images (private to owner and authorized admin/staff)
+    match /profilePhotos/{userId}/{fileName} {
+      allow read: if isOwner(userId) || isAdminOrStaff();
+      allow write: if isOwner(userId) && isAllowedProfileImage();
+      allow delete: if isOwner(userId) || isSuperAdmin();
+    }
+
+    // Client verification / supporting documents (strictly private, never public)
+    match /clientDocuments/{userId}/{docId}/{fileName} {
+      allow read: if isOwner(userId) || isAdminOrStaff();
+      allow write: if isOwner(userId) && isValidId(docId) && isAllowedDocumentFile();
+      allow delete: if isSuperAdmin();
+    }
+
+    // Client task attachments & supporting evidence
+    match /taskAttachments/{userId}/{taskId}/{fileName} {
+      allow read: if isOwner(userId) || isAdminOrStaff();
+      allow write: if isOwner(userId) && isValidId(taskId) && isAllowedDocumentFile();
+      allow delete: if isSuperAdmin();
+    }
+
     // Client attachments for Academic Marketplace requests
     match /academicRequests/{userId}/{requestId}/{fileName} {
-      allow read: if isSignedIn() && (request.auth.uid == userId || isAdminOrStaff());
-      allow write: if isSignedIn() && request.auth.uid == userId && isAllowedAcademicFile();
-      allow delete: if isSuperAdminEmail();
+      allow read: if isOwner(userId) || isAdminOrStaff();
+      allow write: if isOwner(userId) && isValidId(requestId) && isAllowedDocumentFile();
+      allow delete: if isSuperAdmin();
     }
 
     // Official Partner Platform Logos (Public read; Super Admin upload/replace/delete)
     match /partnerLogos/{platformId}/{fileName} {
       allow read: if true;
-      allow write: if isSuperAdminEmail() && isAllowedPartnerLogo();
-      allow delete: if isSuperAdminEmail();
+      allow write: if isSuperAdmin() && isValidId(platformId) && isAllowedPartnerLogo();
+      allow delete: if isSuperAdmin();
     }
   }
 }

@@ -10,6 +10,13 @@ import {
   recordWebhookPaymentIfMonthlyActivation,
   registerMembershipAndReferralRoutes,
 } from './server-membership-referral';
+import {
+  getFirebaseConfigSource,
+  getFirebaseProjectId,
+  getFirestoreDatabaseId,
+  verifyCallerIsAdmin,
+  verifyFirebaseBearerToken,
+} from './server-firebase-config';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,8 +25,47 @@ const PORT = Number(process.env.PORT || 3000);
 const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY || '';
 const APP_URL = process.env.APP_URL || `http://localhost:${PORT}`;
 
-async function startServer() {
+function getAllowedOrigins(): Set<string> {
+  const origins = new Set<string>(['http://localhost:3000', 'http://127.0.0.1:3000']);
+  const candidates = [
+    process.env.APP_URL,
+    process.env.ALLOWED_ORIGIN,
+    process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : '',
+  ];
+  for (const item of candidates) {
+    if (!item) continue;
+    try {
+      origins.add(new URL(item).origin);
+    } catch {
+      // Ignore malformed origin values
+    }
+  }
+  return origins;
+}
+
+export function createApp() {
   const app = express();
+  app.set('trust proxy', 1);
+
+  const allowedOrigins = getAllowedOrigins();
+  app.use((req, res, next) => {
+    const origin = String(req.headers.origin || '');
+    if (origin && allowedOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Requested-With');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.use(
     express.json({
       limit: '15mb',
@@ -50,6 +96,29 @@ async function startServer() {
     });
   });
 
+  app.get('/api/health/firebase', (_req, res) => {
+    const projectId = getFirebaseProjectId();
+    const databaseId = getFirestoreDatabaseId();
+    const configSource = getFirebaseConfigSource();
+    res.json({
+      configured: Boolean(projectId),
+      configSource,
+      projectId: projectId || null,
+      databaseId: databaseId || '(default)',
+      paystackMode: PAYSTACK_SECRET_KEY.startsWith('sk_live_')
+        ? 'live'
+        : PAYSTACK_SECRET_KEY.startsWith('sk_test_')
+          ? 'test'
+          : 'unconfigured',
+      emailProvider: process.env.RESEND_API_KEY
+        ? 'resend'
+        : process.env.SMTP_HOST && process.env.SMTP_USER
+          ? 'smtp'
+          : 'firebase_auth_only',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
   app.get('/api/paystack/status', (_req, res) => {
     res.json({
       configured: Boolean(PAYSTACK_SECRET_KEY && PAYSTACK_SECRET_KEY.startsWith('sk_')),
@@ -62,8 +131,13 @@ async function startServer() {
     });
   });
 
-  // Server-side Paystack transaction initialization
+  // Server-side Paystack transaction initialization (requires verified Firebase user)
   app.post('/api/paystack/initialize', async (req, res) => {
+    const caller = await verifyFirebaseBearerToken(req);
+    if (!caller || !caller.emailVerified) {
+      res.status(401).json({ error: 'Sign in with a verified account to initialize a payment.' });
+      return;
+    }
     if (!PAYSTACK_SECRET_KEY || !PAYSTACK_SECRET_KEY.startsWith('sk_')) {
       res.status(503).json({
         error: 'Paystack secret key is not configured on the server. Add PAYSTACK_SECRET_KEY to environment secrets.',
@@ -128,8 +202,13 @@ async function startServer() {
     }
   });
 
-  // Server-side Paystack transaction verification
+  // Server-side Paystack transaction verification (requires verified Firebase user)
   app.get('/api/paystack/verify/:reference', async (req, res) => {
+    const caller = await verifyFirebaseBearerToken(req);
+    if (!caller || !caller.emailVerified) {
+      res.status(401).json({ error: 'Authentication required to verify a transaction.' });
+      return;
+    }
     if (!PAYSTACK_SECRET_KEY || !PAYSTACK_SECRET_KEY.startsWith('sk_')) {
       res.status(503).json({
         error: 'Paystack secret key is not configured on the server.',
@@ -175,8 +254,18 @@ async function startServer() {
     }
   });
 
-  // Server-side Paystack read endpoints (never expose secret keys)
+  // Server-side Paystack read endpoints (Admin / Super Admin only; never expose secret keys)
   app.get('/api/paystack/transactions', async (req, res) => {
+    const caller = await verifyFirebaseBearerToken(req);
+    if (!caller || !caller.emailVerified) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const rbac = await verifyCallerIsAdmin(caller);
+    if (!rbac.isAdmin) {
+      res.status(403).json({ error: 'Administrator privileges required to view Paystack transactions.' });
+      return;
+    }
     if (!PAYSTACK_SECRET_KEY || !PAYSTACK_SECRET_KEY.startsWith('sk_')) {
       res.status(503).json({ error: 'PAYSTACK_SECRET_KEY is not configured on the server.' });
       return;
@@ -197,7 +286,17 @@ async function startServer() {
     }
   });
 
-  app.get('/api/paystack/transfers', async (_req, res) => {
+  app.get('/api/paystack/transfers', async (req, res) => {
+    const caller = await verifyFirebaseBearerToken(req);
+    if (!caller || !caller.emailVerified) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const rbac = await verifyCallerIsAdmin(caller);
+    if (!rbac.isAdmin) {
+      res.status(403).json({ error: 'Administrator privileges required to view Paystack transfers.' });
+      return;
+    }
     if (!PAYSTACK_SECRET_KEY || !PAYSTACK_SECRET_KEY.startsWith('sk_')) {
       res.status(503).json({ error: 'PAYSTACK_SECRET_KEY is not configured on the server.' });
       return;
@@ -217,7 +316,17 @@ async function startServer() {
     }
   });
 
-  app.get('/api/paystack/refunds', async (_req, res) => {
+  app.get('/api/paystack/refunds', async (req, res) => {
+    const caller = await verifyFirebaseBearerToken(req);
+    if (!caller || !caller.emailVerified) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const rbac = await verifyCallerIsAdmin(caller);
+    if (!rbac.isAdmin) {
+      res.status(403).json({ error: 'Administrator privileges required to view Paystack refunds.' });
+      return;
+    }
     if (!PAYSTACK_SECRET_KEY || !PAYSTACK_SECRET_KEY.startsWith('sk_')) {
       res.status(503).json({ error: 'PAYSTACK_SECRET_KEY is not configured on the server.' });
       return;
@@ -237,8 +346,13 @@ async function startServer() {
     }
   });
 
-  // Section access payment initialization (server-side Paystack only; never exposes secret keys)
+  // Section access payment initialization (verified Firebase user; server-side Paystack only)
   app.post('/api/section-payments/initialize', async (req, res) => {
+    const caller = await verifyFirebaseBearerToken(req);
+    if (!caller || !caller.emailVerified) {
+      res.status(401).json({ error: 'Sign in with a verified account to initialize section payment.' });
+      return;
+    }
     if (!PAYSTACK_SECRET_KEY || !PAYSTACK_SECRET_KEY.startsWith('sk_')) {
       res.status(503).json({
         error: 'Paystack is not configured on the server yet. Add PAYSTACK_SECRET_KEY in environment secrets or use manual reference submission.',
@@ -334,8 +448,13 @@ async function startServer() {
     }
   });
 
-  // Section access server-side verification (checks Paystack directly & verifies amount/currency)
+  // Section access server-side verification (verified Firebase user; checks Paystack directly)
   app.post('/api/section-payments/verify', async (req, res) => {
+    const caller = await verifyFirebaseBearerToken(req);
+    if (!caller || !caller.emailVerified) {
+      res.status(401).json({ error: 'Authentication required to verify section payment.' });
+      return;
+    }
     if (!PAYSTACK_SECRET_KEY || !PAYSTACK_SECRET_KEY.startsWith('sk_')) {
       res.status(503).json({
         error: 'Paystack secret key is not configured on the server.',
@@ -407,8 +526,13 @@ async function startServer() {
     }
   });
 
-  // Academic Marketplace service payment initialization (server-side Paystack only)
+  // Academic Marketplace service payment initialization (verified Firebase user; server-side Paystack only)
   app.post('/api/academic-payments/initialize', async (req, res) => {
+    const caller = await verifyFirebaseBearerToken(req);
+    if (!caller || !caller.emailVerified) {
+      res.status(401).json({ error: 'Sign in with a verified account to pay for this service request.' });
+      return;
+    }
     if (!PAYSTACK_SECRET_KEY || !PAYSTACK_SECRET_KEY.startsWith('sk_')) {
       res.status(503).json({
         error: 'Paystack is not configured on the server yet. Add PAYSTACK_SECRET_KEY to environment secrets.',
@@ -502,8 +626,13 @@ async function startServer() {
     }
   });
 
-  // Academic Marketplace service payment verification (server-side Paystack only)
+  // Academic Marketplace service payment verification (verified Firebase user; server-side Paystack only)
   app.post('/api/academic-payments/verify', async (req, res) => {
+    const caller = await verifyFirebaseBearerToken(req);
+    if (!caller || !caller.emailVerified) {
+      res.status(401).json({ error: 'Authentication required to verify this service payment.' });
+      return;
+    }
     if (!PAYSTACK_SECRET_KEY || !PAYSTACK_SECRET_KEY.startsWith('sk_')) {
       res.status(503).json({
         error: 'Paystack secret key is not configured on the server.',
@@ -631,6 +760,11 @@ async function startServer() {
     });
   });
 
+  return app;
+}
+
+async function startServer() {
+  const app = createApp();
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
     const vite = await createViteServer({
@@ -651,4 +785,7 @@ async function startServer() {
   });
 }
 
-void startServer();
+// Only start the standalone listener when executed directly (not imported by Vercel serverless)
+if (!process.env.VERCEL) {
+  void startServer();
+}
