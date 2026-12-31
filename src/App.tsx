@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
-import { ROLE_ROUTES } from './config/brand';
+import { ROLE_LABELS, ROLE_ROUTES } from './config/brand';
+import { AUTH_PORTALS, resolveAuthPortal } from './config/authPortals';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AmbientBackdrop } from './components/AmbientBackdrop';
 import { BrandMark } from './components/BrandMark';
 import { LandingPage } from './components/public/LandingPage';
-import { LegalPage } from './components/public/LegalPage';
 import { InfoPage } from './components/public/InfoPage';
+import { PoliciesCentrePage } from './components/public/PoliciesCentrePage';
+import { AcademicMarketplacePage } from './components/public/AcademicMarketplacePage';
 import { LoginPage } from './components/auth/LoginPage';
 import { ForgotPasswordPage } from './components/auth/ForgotPasswordPage';
 import { ResetPasswordPage } from './components/auth/ResetPasswordPage';
@@ -14,23 +16,32 @@ import { AccountStatusGate } from './components/auth/AccountStatusGate';
 import { OnboardingFlow } from './components/onboarding/OnboardingFlow';
 import { ClientShell, type ClientTab } from './components/client/ClientShell';
 import { ClientDashboard } from './components/client/ClientDashboard';
+import { MyAcademicRequestsView } from './components/client/MyAcademicRequestsView';
 import { VideoTasksView } from './components/client/VideoTasksView';
 import { ClientHistoryView } from './components/client/ClientHistoryView';
 import { DepositsView } from './components/client/DepositsView';
 import { WalletView } from './components/client/WalletView';
 import { SubscriptionsView } from './components/client/SubscriptionsView';
 import { ReviewsSupportView } from './components/client/ReviewsSupportView';
+import { ClientSectionGate } from './components/client/ClientSectionGate';
 import { StaffWorkplace } from './components/staff/StaffWorkplace';
 import { AdminWorkplace } from './components/admin/AdminWorkplace';
 import { AdminShell, type AdminTab } from './components/admin/AdminShell';
 import { AdminOverview } from './components/admin/AdminOverview';
 import { ClientManagement } from './components/admin/ClientManagement';
 import { MarketplaceControl } from './components/admin/MarketplaceControl';
+import { AcademicMarketplaceAdmin } from './components/admin/AcademicMarketplaceAdmin';
 import { VideoOperations } from './components/admin/VideoOperations';
+import { VideoMonitoringAdmin } from './components/admin/VideoMonitoringAdmin';
+import { PolicyComplianceCentre, type ComplianceSection } from './components/admin/PolicyComplianceCentre';
+import { ClientComplianceView } from './components/client/ClientComplianceView';
+import { loadClientActiveRestriction } from './lib/compliance';
+import type { ClientRestrictionRecord } from './types/compliance';
 import { FinanceControlCentre } from './components/admin/FinanceControlCentre';
 import { CommercialControl } from './components/admin/CommercialControl';
 import { CommsAndSupport } from './components/admin/CommsAndSupport';
 import { PlatformControlSuite } from './components/admin/PlatformControlSuite';
+import { SectionAccessControl } from './components/admin/SectionAccessControl';
 import { AdminReports } from './components/admin/AdminReports';
 import { TeamManagement } from './components/admin/TeamManagement';
 import { NotificationsView } from './components/shared/NotificationsView';
@@ -58,26 +69,50 @@ function AppInner() {
   const [search, setSearch] = useState<string>(() => window.location.search);
   const [clientTab, setClientTab] = useState<ClientTab>('dashboard');
   const [adminTab, setAdminTab] = useState<AdminTab>('overview');
+  const [activeRestriction, setActiveRestriction] = useState<ClientRestrictionRecord | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const wasSignedIn = useRef(false);
 
   const navigate = useCallback((nextPath: string, replace = false) => {
-    const qIndex = nextPath.indexOf('?');
-    const rawPath = qIndex >= 0 ? nextPath.slice(0, qIndex) : nextPath;
-    const rawSearch = qIndex >= 0 ? nextPath.slice(qIndex) : '';
+    const hashIndex = nextPath.indexOf('#');
+    const rawHash = hashIndex >= 0 ? nextPath.slice(hashIndex) : '';
+    const withoutHash = hashIndex >= 0 ? nextPath.slice(0, hashIndex) : nextPath;
+
+    const qIndex = withoutHash.indexOf('?');
+    const rawPath = qIndex >= 0 ? withoutHash.slice(0, qIndex) : withoutHash;
+    const rawSearch = qIndex >= 0 ? withoutHash.slice(qIndex) : '';
     const targetPath = normalizePath(rawPath || '/');
-    const fullTarget = `${targetPath}${rawSearch}`;
-    if (`${window.location.pathname}${window.location.search}` !== fullTarget) {
+    const fullTarget = `${targetPath}${rawSearch}${rawHash}`;
+
+    const currentFull = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (currentFull !== fullTarget) {
       if (replace) {
         window.history.replaceState({}, '', fullTarget);
       } else {
         window.history.pushState({}, '', fullTarget);
       }
     }
+    const pathChanged = normalizePath(window.location.pathname) !== targetPath || pathname !== targetPath;
     setPathname(targetPath);
     setSearch(rawSearch);
-    window.scrollTo({ top: 0, behavior: 'auto' });
-  }, []);
+
+    if (rawHash) {
+      const targetId = rawHash.slice(1);
+      const scrollToTarget = () => {
+        const el = document.getElementById(targetId);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      };
+      if (pathChanged) {
+        window.setTimeout(scrollToTarget, 120);
+      } else {
+        window.requestAnimationFrame(scrollToTarget);
+      }
+    } else {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, [pathname]);
 
   useEffect(() => {
     const onPop = () => {
@@ -88,9 +123,31 @@ function AppInner() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  const showToast = useCallback((type: 'success' | 'error', text: string) => {
+    const id = Date.now();
+    setToast({ id, type, text });
+    window.setTimeout(() => {
+      setToast((curr) => (curr && curr.id === id ? null : curr));
+    }, 4500);
+  }, []);
+
+  const isLoginRoute =
+    pathname === '/login' ||
+    pathname === '/staff/login' ||
+    pathname === '/admin/login' ||
+    pathname === '/super-admin/login';
+
   useEffect(() => {
     if (!authReady) return;
-    if (firebaseUser && profile && pathname === '/login') {
+    if (firebaseUser && profile && isLoginRoute) {
+      const requestedPortalId = resolveAuthPortal(pathname, search);
+      const requestedPortal = AUTH_PORTALS[requestedPortalId];
+      if (!requestedPortal.allowedRoles.includes(role)) {
+        showToast(
+          'error',
+          `Access denied to ${requestedPortal.label}. Redirected to your authorized ${ROLE_LABELS[role]} Workplace.`,
+        );
+      }
       navigate(ROLE_ROUTES[role], true);
     } else if (wasSignedIn.current && !firebaseUser) {
       setClientTab('dashboard');
@@ -100,7 +157,7 @@ function AppInner() {
       }
     }
     wasSignedIn.current = !!firebaseUser;
-  }, [authReady, firebaseUser, profile, role, pathname, navigate]);
+  }, [authReady, firebaseUser, profile, role, pathname, search, isLoginRoute, navigate, showToast]);
 
   const isUnauthorizedRolePath =
     (pathname === '/super-admin' && !isSuperAdmin) ||
@@ -120,13 +177,25 @@ function AppInner() {
     }
   }, [authReady, firebaseUser, profile, isUnauthorizedRolePath, role, navigate]);
 
-  const showToast = useCallback((type: 'success' | 'error', text: string) => {
-    const id = Date.now();
-    setToast({ id, type, text });
-    window.setTimeout(() => {
-      setToast((curr) => (curr && curr.id === id ? null : curr));
-    }, 4500);
-  }, []);
+  useEffect(() => {
+    if (pathname === '/client' && search.includes('academicPayRef=')) {
+      setClientTab('academic_requests');
+    }
+  }, [pathname, search]);
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser) {
+      setActiveRestriction(null);
+      return;
+    }
+    let cancelled = false;
+    void loadClientActiveRestriction(firebaseUser.uid).then((res) => {
+      if (!cancelled) setActiveRestriction(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, firebaseUser, pathname]);
 
   if (!authReady) {
     return (
@@ -143,7 +212,13 @@ function AppInner() {
   if (pathname === '/terms') {
     return (
       <>
-        <LegalPage docType="terms" onNavigate={(p) => navigate(p)} />
+        <PoliciesCentrePage
+          slug="TP-GEN-001"
+          isAuthenticated={!!firebaseUser}
+          onNavigate={(p) => navigate(p)}
+          onOpenAuth={() => navigate('/login')}
+          onEnterPortal={() => navigate(ROLE_ROUTES[role])}
+        />
         <Toast toast={toast} onDismiss={() => setToast(null)} />
       </>
     );
@@ -151,7 +226,42 @@ function AppInner() {
   if (pathname === '/privacy') {
     return (
       <>
-        <LegalPage docType="privacy" onNavigate={(p) => navigate(p)} />
+        <PoliciesCentrePage
+          slug="TP-GEN-002"
+          isAuthenticated={!!firebaseUser}
+          onNavigate={(p) => navigate(p)}
+          onOpenAuth={() => navigate('/login')}
+          onEnterPortal={() => navigate(ROLE_ROUTES[role])}
+        />
+        <Toast toast={toast} onDismiss={() => setToast(null)} />
+      </>
+    );
+  }
+  if (pathname === '/guidelines') {
+    return (
+      <>
+        <PoliciesCentrePage
+          slug="TP-GEN-006"
+          isAuthenticated={!!firebaseUser}
+          onNavigate={(p) => navigate(p)}
+          onOpenAuth={() => navigate('/login')}
+          onEnterPortal={() => navigate(ROLE_ROUTES[role])}
+        />
+        <Toast toast={toast} onDismiss={() => setToast(null)} />
+      </>
+    );
+  }
+  if (pathname === '/policies' || pathname.startsWith('/policies/')) {
+    const slug = pathname.startsWith('/policies/') ? pathname.slice('/policies/'.length) : undefined;
+    return (
+      <>
+        <PoliciesCentrePage
+          slug={slug}
+          isAuthenticated={!!firebaseUser}
+          onNavigate={(p) => navigate(p)}
+          onOpenAuth={() => navigate('/login')}
+          onEnterPortal={() => navigate(ROLE_ROUTES[role])}
+        />
         <Toast toast={toast} onDismiss={() => setToast(null)} />
       </>
     );
@@ -179,6 +289,28 @@ function AppInner() {
     );
   }
 
+  if (pathname === '/academic-marketplace' || pathname.startsWith('/academic-marketplace/')) {
+    const svcId = pathname.startsWith('/academic-marketplace/')
+      ? decodeURIComponent(pathname.slice('/academic-marketplace/'.length))
+      : undefined;
+    return (
+      <>
+        <AcademicMarketplacePage
+          serviceId={svcId}
+          search={search}
+          onNavigate={(p, r) => navigate(p, r)}
+          onOpenAuth={() => navigate('/login')}
+          onEnterPortal={() => {
+            setClientTab('academic_requests');
+            navigate(ROLE_ROUTES[role]);
+          }}
+          onToast={showToast}
+        />
+        <Toast toast={toast} onDismiss={() => setToast(null)} />
+      </>
+    );
+  }
+
   if (pathname === '/') {
     return (
       <>
@@ -188,6 +320,7 @@ function AppInner() {
           onOpenRegister={() => navigate('/login?mode=register')}
           onEnterPortal={() => navigate(ROLE_ROUTES[role])}
           onNavigate={(p) => navigate(p)}
+          onToast={showToast}
         />
         <Toast toast={toast} onDismiss={() => setToast(null)} />
       </>
@@ -195,9 +328,10 @@ function AppInner() {
   }
 
   if (pathname === '/forgot-password') {
+    const recoveryPortalId = resolveAuthPortal(pathname, search);
     return (
       <>
-        <ForgotPasswordPage onNavigate={(p) => navigate(p)} />
+        <ForgotPasswordPage portalId={recoveryPortalId} onNavigate={(p) => navigate(p)} />
         <Toast toast={toast} onDismiss={() => setToast(null)} />
       </>
     );
@@ -212,14 +346,20 @@ function AppInner() {
     );
   }
 
-  if (!firebaseUser || pathname === '/login') {
+  if (!firebaseUser) {
+    const portalId = resolveAuthPortal(pathname, search);
+    const portalConfig = AUTH_PORTALS[portalId];
     const loginParams = new URLSearchParams(search);
-    const loginInitialMode = loginParams.get('mode') === 'register' ? 'register' : 'signin';
+    const loginInitialMode =
+      portalConfig.allowRegistration && loginParams.get('mode') === 'register'
+        ? 'register'
+        : 'signin';
     const resetSuccessBanner = loginParams.get('reset') === 'success';
     return (
       <>
         <LoginPage
-          key={`${loginInitialMode}_${resetSuccessBanner ? 'reset' : 'std'}`}
+          key={`${portalId}_${loginInitialMode}_${resetSuccessBanner ? 'reset' : 'std'}`}
+          portalId={portalId}
           initialMode={loginInitialMode}
           resetSuccessBanner={resetSuccessBanner}
           onNavigate={(p) => navigate(p)}
@@ -247,13 +387,15 @@ function AppInner() {
     );
   }
 
-  if (!profile) {
+  if (!profile || isLoginRoute) {
     return (
       <div className="min-h-screen bg-[#050A12] text-[#F8FAFC] flex flex-col items-center justify-center gap-4 relative overflow-hidden">
         <AmbientBackdrop />
         <div className="relative z-10 flex flex-col items-center gap-4">
-          <BrandMark />
-          <p className="text-xs font-medium text-[#94A3B8]">Verifying account permissions...</p>
+          <BrandMark variant="public" />
+          <p className="text-xs font-medium text-[#94A3B8]">
+            {isLoginRoute ? 'Redirecting to your authorized workplace...' : 'Verifying account permissions...'}
+          </p>
         </div>
       </div>
     );
@@ -289,6 +431,9 @@ function AppInner() {
           )}
 
           {/* MARKETPLACE */}
+          {adminTab === 'academic_marketplace' && (
+            <AcademicMarketplaceAdmin onToast={showToast} />
+          )}
           {(adminTab === 'marketplace' ||
             adminTab === 'assignments' ||
             adminTab === 'submissions') && (
@@ -310,6 +455,20 @@ function AppInner() {
                     ? 'assessments'
                     : 'reviews'
               }
+              onToast={showToast}
+            />
+          )}
+          {adminTab === 'video_monitoring' && (
+            <VideoMonitoringAdmin
+              onToast={showToast}
+              onNavigateCompliance={() => setAdminTab('compliance_alerts')}
+            />
+          )}
+
+          {/* POLICY & COMPLIANCE CENTRE */}
+          {adminTab.startsWith('compliance_') && (
+            <PolicyComplianceCentre
+              initialSection={adminTab.replace('compliance_', '') as ComplianceSection}
               onToast={showToast}
             />
           )}
@@ -383,6 +542,9 @@ function AppInner() {
           )}
 
           {/* PLATFORM CONTROL */}
+          {adminTab === 'access_control' && (
+            <SectionAccessControl onToast={showToast} />
+          )}
           {(adminTab === 'portal_controls' ||
             adminTab === 'brand_manager' ||
             adminTab === 'settings' ||
@@ -462,22 +624,60 @@ function AppInner() {
         onOpenAdmin={() => navigate(ROLE_ROUTES[role])}
         onOpenHome={() => navigate('/')}
       >
-        {clientTab === 'dashboard' && <ClientDashboard onNavigate={setClientTab} />}
-        {clientTab === 'videos' && (
-          <VideoTasksView
+        {activeRestriction && clientTab !== 'compliance' && (
+          <div className="mb-5 rounded-2xl bg-rose-500/12 border border-rose-500/35 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-rose-200">
+              <p className="font-bold">
+                Account Status: {activeRestriction.status.replace(/_/g, ' ')} · Ref {activeRestriction.caseReference}
+              </p>
+              <p className="text-rose-200/80 mt-0.5">{activeRestriction.clientVisibleReason}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setClientTab('compliance')}
+              className="px-3.5 py-1.5 text-xs font-bold rounded-xl bg-rose-500/25 border border-rose-400/40 text-rose-100 hover:bg-rose-500/35 shrink-0 cursor-pointer"
+            >
+              View Status & Appeal
+            </button>
+          </div>
+        )}
+        {clientTab === 'compliance' ? (
+          <ClientComplianceView
             onToast={showToast}
-            onGoSubscriptions={() => setClientTab('subscriptions')}
+            onContactSupport={() => setClientTab('support')}
           />
+        ) : clientTab === 'academic_requests' ? (
+          <MyAcademicRequestsView
+            search={search}
+            onNavigate={navigate}
+            onToast={showToast}
+          />
+        ) : (
+          <ClientSectionGate
+            tabKey={clientTab}
+            search={search}
+            onSelectClientTab={setClientTab}
+            onNavigate={navigate}
+            onToast={showToast}
+          >
+            {clientTab === 'dashboard' && <ClientDashboard onNavigate={setClientTab} />}
+            {clientTab === 'videos' && (
+              <VideoTasksView
+                onToast={showToast}
+                onGoSubscriptions={() => setClientTab('subscriptions')}
+              />
+            )}
+            {clientTab === 'history' && <ClientHistoryView />}
+            {clientTab === 'deposits' && <DepositsView onToast={showToast} />}
+            {clientTab === 'wallet' && <WalletView onToast={showToast} />}
+            {clientTab === 'subscriptions' && <SubscriptionsView onToast={showToast} />}
+            {clientTab === 'support' && <ReviewsSupportView onToast={showToast} />}
+            {clientTab === 'notifications' && (
+              <NotificationsView onToast={showToast} canBroadcast={false} />
+            )}
+            {clientTab === 'profile' && <ProfileSecurityView onToast={showToast} />}
+          </ClientSectionGate>
         )}
-        {clientTab === 'history' && <ClientHistoryView />}
-        {clientTab === 'deposits' && <DepositsView onToast={showToast} />}
-        {clientTab === 'wallet' && <WalletView onToast={showToast} />}
-        {clientTab === 'subscriptions' && <SubscriptionsView onToast={showToast} />}
-        {clientTab === 'support' && <ReviewsSupportView onToast={showToast} />}
-        {clientTab === 'notifications' && (
-          <NotificationsView onToast={showToast} canBroadcast={false} />
-        )}
-        {clientTab === 'profile' && <ProfileSecurityView onToast={showToast} />}
       </ClientShell>
       <Toast toast={toast} onDismiss={() => setToast(null)} />
     </>

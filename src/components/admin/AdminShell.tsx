@@ -17,6 +17,7 @@ import {
   FileBarChart2,
   FileText,
   Film,
+  GraduationCap,
   Headphones,
   LayoutDashboard,
   Lock,
@@ -59,12 +60,26 @@ export type AdminTab =
   | 'support'
   // MARKETPLACE
   | 'marketplace'
+  | 'academic_marketplace'
   | 'assignments'
   | 'submissions'
   // VIDEO OPERATIONS
   | 'video_campaigns'
   | 'video_assessments'
   | 'video_reviews'
+  | 'video_monitoring'
+  // POLICY & COMPLIANCE
+  | 'compliance_overview'
+  | 'compliance_alerts'
+  | 'compliance_cases'
+  | 'compliance_checks'
+  | 'compliance_restrictions'
+  | 'compliance_appeals'
+  | 'compliance_policies'
+  | 'compliance_audit'
+  | 'compliance_reports'
+  | 'compliance_config'
+  | 'compliance_notifications'
   // FINANCE
   | 'finance'
   | 'paystack'
@@ -89,6 +104,7 @@ export type AdminTab =
   | 'team'
   | 'roles_permissions'
   // PLATFORM CONTROL
+  | 'access_control'
   | 'portal_controls'
   | 'brand_manager'
   | 'settings'
@@ -135,6 +151,7 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
     title: 'Marketplace',
     items: [
       { id: 'marketplace', label: 'Marketplace Control', icon: Briefcase, permission: 'manage_tasks' },
+      { id: 'academic_marketplace', label: 'Academic Marketplace Management', icon: GraduationCap, superAdminOnly: true },
       { id: 'assignments', label: 'Assignments', icon: ClipboardList, permission: 'manage_tasks' },
       { id: 'submissions', label: 'Submission Reviews', icon: CheckSquare, permission: 'manage_tasks' },
     ],
@@ -146,6 +163,24 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
       { id: 'video_campaigns', label: 'Video Campaigns', icon: PlaySquare, permission: 'manage_tasks' },
       { id: 'video_assessments', label: 'Video Assessments', icon: Film, permission: 'manage_tasks' },
       { id: 'video_reviews', label: 'Video Reviews', icon: Activity, permission: 'manage_tasks' },
+      { id: 'video_monitoring', label: 'Video Task Monitoring', icon: Activity, permission: 'manage_tasks' },
+    ],
+  },
+  {
+    key: 'compliance',
+    title: 'Policy & Compliance',
+    items: [
+      { id: 'compliance_overview', label: 'Compliance Overview', icon: ShieldCheck, permission: 'manage_support' },
+      { id: 'compliance_alerts', label: 'Live Alerts', icon: Bell, permission: 'manage_support' },
+      { id: 'compliance_cases', label: 'Investigation Cases', icon: ShieldAlert, permission: 'manage_support' },
+      { id: 'compliance_checks', label: 'Policy Checks', icon: Search, permission: 'manage_support' },
+      { id: 'compliance_restrictions', label: 'Account Restrictions', icon: Lock, permission: 'manage_support' },
+      { id: 'compliance_appeals', label: 'Appeals Queue', icon: Scale, permission: 'manage_support' },
+      { id: 'compliance_policies', label: 'Policy & Rules', icon: FileText, superAdminOnly: true },
+      { id: 'compliance_audit', label: 'Compliance Audit Logs', icon: ClipboardList, superAdminOnly: true },
+      { id: 'compliance_reports', label: 'Compliance Reports', icon: FileBarChart2, permission: 'view_reports' },
+      { id: 'compliance_config', label: 'Screening Configuration', icon: Sliders, superAdminOnly: true },
+      { id: 'compliance_notifications', label: 'Delivery Logs', icon: Mail, superAdminOnly: true },
     ],
   },
   {
@@ -195,6 +230,7 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
     key: 'platform',
     title: 'Platform Control',
     items: [
+      { id: 'access_control', label: 'Platform Access & Payment Control', icon: Lock, superAdminOnly: true },
       { id: 'portal_controls', label: 'Portal Controls', icon: Sliders, superAdminOnly: true },
       { id: 'brand_manager', label: 'Brand Manager', icon: Palette, superAdminOnly: true },
       { id: 'settings', label: 'Platform Configuration', icon: Settings, superAdminOnly: true },
@@ -230,11 +266,12 @@ export function AdminShell({ activeTab, onSelectTab, onBackToClient, children }:
     clients: true,
     marketplace: true,
     video: true,
+    compliance: true,
     finance: true,
     commercial: false,
     communication: false,
     organization: false,
-    platform: false,
+    platform: true,
   });
 
   const toggleTheme = () => {

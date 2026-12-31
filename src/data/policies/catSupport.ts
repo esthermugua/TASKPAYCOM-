@@ -1,0 +1,325 @@
+import type { ClientPolicySeed } from './types';
+
+export const CATEGORY_G_SUPPORT: ClientPolicySeed[] = [
+  {
+    id: 'TP-SUP-071',
+    slug: 'client-support',
+    title: 'Client Support Policy',
+    category: 'Support & Admin',
+    summary: 'Outlines official support channels, operating expectations, ticket etiquette, and communication standards for Clients.',
+    keywords: ['client support', 'help desk', 'tickets', 'contact support', 'support@taskpay.com'],
+    purpose: 'To provide accessible, respectful, and reliable assistance channels for all TASKPAY.COM Clients.',
+    scope: 'Applies to inquiries raised via Reviews & Support, Contact Support forms, TASKPAY CONNECT, and support@taskpay.com.',
+    definitions: [
+      'Support Ticket: A tracked client inquiry assigned a unique reference, category, priority, and status inside the platform.',
+    ],
+    provisions: [
+      'Clients may contact authorized support for onboarding, digital services, video campaigns, payments, technical bugs, and account questions.',
+      'Support replies aim to be prompt, accurate, and clear; actual response times depend on inquiry complexity, verification checks, and queue volume.',
+      'Staff communicate exclusively through official platform tools and verified @taskpay.com or listed support channels.',
+      'Abusive, threatening, or harassing language toward support personnel is strictly prohibited.',
+    ],
+    clientResponsibilities: [
+      'Supply relevant transaction IDs, order references, and clear summaries to help support resolve issues efficiently.',
+    ],
+    platformResponsibilities: [
+      'Track tickets transparently, protect private details, and route specialized inquiries to qualified teams.',
+    ],
+    proceduresAndExceptions: [
+      'Urgent account-security or payment-error tickets receive prioritized triage.',
+    ],
+    enforcement: 'Persistent abusive conduct toward staff may restrict communication channels or suspend accounts under TP-SUP-078.',
+    complaintRoute: 'Escalate unresolved support interactions via TP-SUP-072.',
+    relatedPolicyIds: ['TP-SUP-072', 'TP-SUP-075', 'TP-SUP-080'],
+    legalReviewStatus: 'approved_operational',
+  },
+  {
+    id: 'TP-SUP-072',
+    slug: 'report-problem',
+    title: 'Client Complaint Handling Policy',
+    category: 'Support & Admin',
+    summary: 'Establishes the formal procedure for lodging, investigating, escalating, and resolving Client complaints.',
+    keywords: ['complaint', 'report problem', 'escalation', 'resolution', 'support ticket'],
+    purpose: 'To give Clients a structured, fair, and documented process for raising concerns about services, payments, conduct, or platform issues.',
+    scope: 'Applies to every formal complaint submitted inside the Client Workplace or via official support email.',
+    definitions: [
+      'Formal Complaint: An expression of dissatisfaction requesting investigation, corrective action, explanation, or formal review.',
+    ],
+    provisions: [
+      'Clients may submit complaints covering payments, withdrawals, service deliverables, campaign reviews, account access, or staff conduct.',
+      'Complaints pass through structured statuses—new, under review, awaiting client, escalated, resolved, and closed—with documented notes.',
+      'Investigating staff examine objective platform records, messages, and any Client-attached evidence.',
+      'Final outcomes provide a clear written summary of findings and any corrective steps taken.',
+    ],
+    clientResponsibilities: [
+      'Describe concerns honestly, attach accurate supporting evidence, and avoid filing duplicate threads for the same event.',
+    ],
+    platformResponsibilities: [
+      'Acknowledge complaints properly, investigate impartially, and keep Clients informed of substantive status changes.',
+    ],
+    proceduresAndExceptions: [
+      'Complex financial or compliance complaints may require escalation to a Super Administrator.',
+    ],
+    enforcement: 'Deliberately fabricated complaints targeting staff or other parties violate TP-GEN-004.',
+    complaintRoute: 'File a complaint through Reviews & Support or email support@taskpay.com.',
+    relatedPolicyIds: ['TP-SUP-071', 'TP-SUP-073', 'TP-SUP-074'],
+    legalReviewStatus: 'legal_review_recommended',
+  },
+  {
+    id: 'TP-SUP-073',
+    slug: 'appeals',
+    title: 'Client Appeals Policy',
+    category: 'Support & Admin',
+    summary: 'Sets the fair reconsideration path for Clients appealing account suspensions, disqualified sessions, rejected payments, or closed disputes.',
+    keywords: ['appeal', 'appeal a decision', 'reconsideration', 'suspension appeal', 'review'],
+    purpose: 'To provide an orderly, impartial opportunity to request reconsideration of adverse operational decisions.',
+    scope: 'Applies to account restrictions, deliverable rejections, disqualified campaign sessions, referral cancellations, and closed disputes.',
+    definitions: [
+      'Appeal: A documented Client request asking a higher-level reviewer to re-examine a prior decision alongside clarifying facts or evidence.',
+    ],
+    provisions: [
+      'Clients adversely affected by an operational decision may submit a concise written appeal explaining why reconsideration is warranted.',
+      'Where practicable, appeals are reviewed by an authorized administrator not responsible for the original contested determination.',
+      'Appeals must present truthful context, relevant timestamps, or previously unreviewed evidence.',
+      'Following appeal review, a written final operational outcome—upheld, modified, or overturned—is recorded inside the case log.',
+    ],
+    clientResponsibilities: [
+      'Submit appeals respectfully and honestly without altering evidence or spamming duplicate appeal requests.',
+    ],
+    platformResponsibilities: [
+      'Conduct objective reviews grounded in published policies and verifiable audit records.',
+    ],
+    proceduresAndExceptions: [
+      'Appeals involving serious confirmed fraud or unlawful activity may be declined without reinstating platform privileges.',
+    ],
+    enforcement: 'Repeatedly reopening finalized appeals without new material evidence may be closed administratively.',
+    complaintRoute: 'Submit an appeal via Reviews & Support (select Appeal) or email support@taskpay.com with the case reference.',
+    relatedPolicyIds: ['TP-SUP-072', 'TP-SUP-074', 'TP-SUP-078'],
+    legalReviewStatus: 'legal_review_recommended',
+  },
+  {
+    id: 'TP-SUP-074',
+    slug: 'administrative-review',
+    title: 'Administrative Review Policy',
+    category: 'Support & Admin',
+    summary: 'Explains internal oversight procedures used by senior administrators to review escalated cases, edge scenarios, and compliance holds.',
+    keywords: ['administrative review', 'super admin', 'oversight', 'escalation', 'compliance'],
+    purpose: 'To ensure sensitive, high-value, or ambiguous operational cases receive structured senior oversight.',
+    scope: 'Applies to escalated complaints, high-risk financial holds, policy interpretation edge cases, and complex account restorations.',
+    definitions: [
+      'Administrative Review: A formal internal examination conducted by authorized management or Super Administrators using complete audit trails.',
+    ],
+    provisions: [
+      'Senior reviewers evaluate whether original actions adhered faithfully to published TASKPAY.COM policies and proportionality standards.',
+      'Reviews rely exclusively on verifiable records—ledger entries, gateway confirmations, message threads, and system logs.',
+      'Where an internal error or unclear policy wording contributed to an issue, corrective relief may be approved and policies updated prospectively.',
+      'Internal deliberations remain confidential while Clients receive clear summaries of resulting actions.',
+    ],
+    clientResponsibilities: [
+      'Provide requested clarifying information truthfully during any active administrative review.',
+    ],
+    platformResponsibilities: [
+      'Document every senior review conclusion in the immutable administrative audit trail.',
+    ],
+    proceduresAndExceptions: [
+      'Administrative reviews do not waive statutory rights available to Clients under applicable Kenyan law.',
+    ],
+    enforcement: 'Conflicts of interest involving assigned staff must be disclosed and reassigned.',
+    complaintRoute: 'Administrative reviews are triggered automatically via escalated complaints or appeals under TP-SUP-073.',
+    relatedPolicyIds: ['TP-SUP-072', 'TP-SUP-073', 'TP-SUP-077'],
+    legalReviewStatus: 'approved_operational',
+  },
+  {
+    id: 'TP-SUP-075',
+    slug: 'staff-conduct-confidentiality',
+    title: 'Staff Conduct and Confidentiality Policy',
+    category: 'Support & Admin',
+    summary: 'Governs professionalism, impartiality, data confidentiality, and restricted role boundaries for authorized TASKPAY.COM staff.',
+    keywords: ['staff conduct', 'confidentiality', 'rbac', 'ethics', 'impartiality'],
+    purpose: 'To assure Clients that authorized internal personnel uphold strict privacy, ethics, and operational boundaries.',
+    scope: 'Applies to all employees, contractors, support specialists, reviewers, and administrators holding internal platform roles.',
+    definitions: [
+      'Authorized Personnel: Verified staff and administrators granted role-scoped access through internal governance controls.',
+    ],
+    provisions: [
+      'Staff access Client personal data, messages, and financial records solely on a legitimate need-to-know basis tied to assigned duties.',
+      'Personnel must never solicit private off-platform payments, passwords, PINs, or personal favors from Clients.',
+      'Confidential Client records, private complaints, and internal security tools may never be shared externally or misused.',
+      'All privileged staff actions are logged to maintain accountability and oversight.',
+    ],
+    clientResponsibilities: [
+      'Report any suspicious or unprofessional solicitation claiming to come from staff immediately.',
+    ],
+    platformResponsibilities: [
+      'Enforce role-scoped access, monitor privileged logs, and revoke access promptly when staff roles end.',
+    ],
+    proceduresAndExceptions: [
+      'Suspected staff misconduct is investigated directly by senior Super Administrators independently of the accused party.',
+    ],
+    enforcement: 'Violations result in immediate access revocation, disciplinary action, and legal escalation where applicable.',
+    complaintRoute: 'Report staff conduct concerns confidentially to support@taskpay.com marked “Management Review”.',
+    relatedPolicyIds: ['TP-SEC-063', 'TP-SUP-071', 'TP-SUP-077'],
+    legalReviewStatus: 'legal_review_recommended',
+  },
+  {
+    id: 'TP-SUP-076',
+    slug: 'platform-monitoring',
+    title: 'Platform Monitoring Policy',
+    category: 'Support & Admin',
+    summary: 'Explains proportionate monitoring of uptime, security signals, anti-fraud patterns, and policy compliance.',
+    keywords: ['monitoring', 'security logs', 'anti-fraud', 'abuse prevention', 'uptime'],
+    purpose: 'To maintain platform reliability, fair use, and fraud defense through transparent, proportionate monitoring practices.',
+    scope: 'Applies to public endpoints, Client Workplaces, checkout flows, campaign playback checks, and support queues.',
+    definitions: [
+      'Operational Monitoring: Automated telemetry and authorized reviews assessing availability, error rates, and suspicious activity patterns.',
+    ],
+    provisions: [
+      'TASKPAY.COM monitors system health, authentication anomalies, duplicate-account patterns, payment failures, and anti-tampering signals.',
+      'Monitoring aims to preserve platform integrity rather than intrusive surveillance unrelated to service delivery or security.',
+      'Automated risk flags trigger proportionate review and do not alone prove intentional wrongdoing.',
+      'Operational logs are protected with restricted access and governed under TP-SEC-067 retention practices.',
+    ],
+    clientResponsibilities: [
+      'Use official platform interfaces normally without scripts or evasion proxies interfering with security signals.',
+    ],
+    platformResponsibilities: [
+      'Keep monitoring data minimized, secure, and accessible solely to authorized personnel.',
+    ],
+    proceduresAndExceptions: [
+      'Clients impacted by mistaken automated flags may request manual verification through Reviews & Support.',
+    ],
+    enforcement: 'Attempting to disable or spoof platform monitoring signals breaches TP-SEC-063.',
+    complaintRoute: 'Direct questions about monitoring practices to support@taskpay.com.',
+    relatedPolicyIds: ['TP-GEN-002', 'TP-SEC-063', 'TP-SUP-077'],
+    legalReviewStatus: 'legal_review_recommended',
+  },
+  {
+    id: 'TP-SUP-077',
+    slug: 'audit-record-keeping',
+    title: 'Audit and Record-Keeping Policy',
+    category: 'Support & Admin',
+    summary: 'Governs immutable audit logs, policy version history, acceptance records, and financial documentation standards.',
+    keywords: ['audit log', 'record keeping', 'version history', 'acceptance records', 'compliance'],
+    purpose: 'To preserve verifiable, tamper-resistant records supporting accountability, Client trust, dispute resolution, and regulatory readiness.',
+    scope: 'Applies to financial adjustments, policy publications, Client policy acceptances, staff role changes, and administrative approvals.',
+    definitions: [
+      'Immutable Audit Log: An append-only record capturing actor identity, action, target resource, timestamp, reason, and outcome.',
+    ],
+    provisions: [
+      'Critical administrative actions—including legal policy edits, publication updates, balance adjustments, and role changes—generate immutable audit log entries.',
+      'Client policy acceptance records capture Client identity, policy ID, accepted version, event type, and server timestamp.',
+      'Audit logs and historical policy versions are retained securely to reconstruct operational decisions accurately.',
+      'Standard staff accounts cannot alter or delete historical audit entries.',
+    ],
+    clientResponsibilities: [
+      'Save copies of important invoices, receipts, and submitted deliverables for your own records.',
+    ],
+    platformResponsibilities: [
+      'Protect audit logs against unauthorized tampering and produce accurate historical records during verified disputes.',
+    ],
+    proceduresAndExceptions: [
+      'Audit exports for external legal or regulatory inquiries are released solely upon valid legal authority and management approval.',
+    ],
+    enforcement: 'Tampering with or attempting to purge audit logs constitutes severe misconduct.',
+    complaintRoute: 'Request verification of your own transaction or acceptance records via support@taskpay.com.',
+    relatedPolicyIds: ['TP-GEN-016', 'TP-FIN-056', 'TP-SEC-067'],
+    legalReviewStatus: 'approved_operational',
+  },
+  {
+    id: 'TP-SUP-078',
+    slug: 'policy-enforcement-penalties',
+    title: 'Policy Enforcement and Penalties',
+    category: 'Support & Admin',
+    summary: 'Defines proportionate enforcement tiers—warnings, feature limits, holds, suspensions, and termination—for policy breaches.',
+    keywords: ['enforcement', 'penalties', 'warnings', 'suspension', 'termination'],
+    purpose: 'To apply fair, consistent, and proportionate corrective responses when platform policies are violated.',
+    scope: 'Applies to every violation of published TASKPAY.COM policies by any Client account.',
+    definitions: [
+      'Proportionate Action: Selecting an enforcement measure commensurate with breach severity, recurrence, intent, and harm caused.',
+    ],
+    provisions: [
+      'Enforcement measures range from educational reminders and formal warnings to temporary feature limits, balance holds, suspension, or permanent termination.',
+      'Minor first-time oversights are typically addressed via guidance or warning unless involving fraud, harassment, or security risks.',
+      'Severe violations—including financial fraud, stolen payment methods, illegal content, or unauthorized access—may result in immediate termination.',
+      'Where lawful and practical, Clients receive written notice summarizing the policy breached and available appeal options.',
+    ],
+    clientResponsibilities: [
+      'Comply promptly with corrective instructions and refrain from creating replacement accounts to evade active restrictions.',
+    ],
+    platformResponsibilities: [
+      'Document enforcement reasons clearly and ensure unbiased review upon appeal under TP-SUP-073.',
+    ],
+    proceduresAndExceptions: [
+      'Evading an active suspension by registering a new account triggers immediate closure of the linked account.',
+    ],
+    enforcement: 'All enforcement actions are logged under TP-SUP-077.',
+    complaintRoute: 'Appeal any enforcement decision under TP-SUP-073 Client Appeals Policy.',
+    relatedPolicyIds: ['TP-GEN-004', 'TP-GEN-010', 'TP-SUP-073', 'TP-SUP-077'],
+    legalReviewStatus: 'legal_review_recommended',
+  },
+  {
+    id: 'TP-SUP-079',
+    slug: 'service-interruptions-maintenance',
+    title: 'Service Interruptions and Maintenance Policy',
+    category: 'Support & Admin',
+    summary: 'Covers scheduled maintenance, emergency downtime, outage communications, and impact handling.',
+    keywords: ['maintenance', 'downtime', 'service interruption', 'outage', 'availability'],
+    purpose: 'To set transparent expectations regarding planned maintenance and unplanned technical interruptions.',
+    scope: 'Applies to the public website, Client Workplace, video player, checkout integrations, and support tools.',
+    definitions: [
+      'Scheduled Maintenance: Planned upgrade, database, or security window announced in advance where feasible.',
+      'Emergency Outage: Unplanned interruption caused by upstream cloud providers, connectivity failures, or urgent security containment.',
+    ],
+    provisions: [
+      'TASKPAY.COM aims to maintain dependable availability but does not guarantee uninterrupted, error-free continuous operation.',
+      'Planned maintenance windows are scheduled carefully and accompanied by advance banners or official notices where reasonably practical.',
+      'Urgent security patches or upstream cloud/payment gateway outages may temporarily interrupt services without prior warning.',
+      'Pending timers or transactions affected directly by verified platform downtime are reviewed equitably upon restoration.',
+    ],
+    clientResponsibilities: [
+      'Check official workspace notices during disruptions and avoid submitting duplicate payments during outages.',
+    ],
+    platformResponsibilities: [
+      'Restore affected functionality promptly and communicate recovery updates transparently.',
+    ],
+    proceduresAndExceptions: [
+      'Extended outages linked to external force majeure events are governed alongside TP-GEN-015.',
+    ],
+    enforcement: 'Exploiting recovery windows or race conditions during maintenance restarts breaches TP-SEC-063.',
+    complaintRoute: 'Report persistent post-maintenance issues via Reviews & Support.',
+    relatedPolicyIds: ['TP-GEN-015', 'TP-SEC-068', 'TP-SEC-069'],
+    legalReviewStatus: 'approved_operational',
+  },
+  {
+    id: 'TP-SUP-080',
+    slug: 'official-communication',
+    title: 'Official Communication Policy',
+    category: 'Support & Admin',
+    summary: 'Identifies verified TASKPAY.COM communication channels and helps Clients distinguish authentic notices from phishing or impersonation.',
+    keywords: ['official communication', 'notices', 'phishing', 'support@taskpay.com', 'announcements'],
+    purpose: 'To ensure Clients know which notices are authentic and protect themselves from impersonators.',
+    scope: 'Applies to platform announcements, policy updates, payment alerts, support replies, and legal notices.',
+    definitions: [
+      'Official Channel: TASKPAY.COM in-app notifications, authenticated email notices, the Legal & Policies Centre, and support@taskpay.com.',
+    ],
+    provisions: [
+      'Official service alerts, policy revision notices, and security reminders are delivered through verified in-app banners, Legal & Policies Centre updates, or official email addresses.',
+      'TASKPAY.COM does not conduct binding financial approvals or request passwords through unverified social media direct messages or personal mobile numbers.',
+      'Important operational notices remain archived inside the platform where Clients can verify authenticity directly.',
+      'Language of official notices is English unless an authorized regional communication is explicitly issued.',
+    ],
+    clientResponsibilities: [
+      'Confirm sender authenticity before clicking links and report suspicious impersonators promptly.',
+    ],
+    platformResponsibilities: [
+      'Maintain consistent, verifiable sender identities and archive material policy notices cleanly.',
+    ],
+    proceduresAndExceptions: [
+      'Urgent legal or statutory notices sent to a Client’s registered email address are considered delivered once dispatched successfully without bounce error.',
+    ],
+    enforcement: 'Impersonating TASKPAY.COM communication channels violates TP-GEN-004 and may prompt legal enforcement.',
+    complaintRoute: 'Verify suspicious messages by emailing support@taskpay.com.',
+    relatedPolicyIds: ['TP-GEN-016', 'TP-SEC-065', 'TP-SUP-071'],
+    legalReviewStatus: 'approved_operational',
+  },
+];

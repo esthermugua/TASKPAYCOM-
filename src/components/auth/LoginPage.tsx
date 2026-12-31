@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowLeft, Eye, EyeOff, Mail, ShieldCheck } from 'lucide-react';
+import { Eye, EyeOff, Loader2, Lock, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import {
   COUNTRIES,
@@ -7,11 +7,12 @@ import {
   evaluatePasswordStrength,
   normalizeUsername,
 } from '../../config/locations';
-import { AmbientBackdrop } from '../AmbientBackdrop';
-import { BrandMark } from '../BrandMark';
+import { AUTH_PORTALS, type AuthPortalId } from '../../config/authPortals';
+import { AuthPortalShell } from './AuthPortalShell';
 
 interface LoginPageProps {
   onNavigate: (path: string) => void;
+  portalId?: AuthPortalId;
   initialMode?: AuthMode;
   resetSuccessBanner?: boolean;
 }
@@ -22,19 +23,19 @@ function GoogleGlyph() {
   return (
     <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
       <path
-        fill="currentColor"
+        fill="#4285F4"
         d="M21.8 12.23c0-.71-.06-1.39-.18-2.05H12v3.88h5.5a4.7 4.7 0 0 1-2.04 3.09v2.56h3.3c1.93-1.78 3.04-4.4 3.04-7.48Z"
       />
       <path
-        fill="currentColor"
+        fill="#34A853"
         d="M12 22c2.76 0 5.07-.91 6.76-2.47l-3.3-2.56c-.91.61-2.08.98-3.46.98-2.66 0-4.91-1.8-5.72-4.21H2.87v2.64A10 10 0 0 0 12 22Z"
       />
       <path
-        fill="currentColor"
+        fill="#FBBC05"
         d="M6.28 13.74a5.98 5.98 0 0 1 0-3.82V7.28H2.87a10 10 0 0 0 0 9.1l3.41-2.64Z"
       />
       <path
-        fill="currentColor"
+        fill="#EA4335"
         d="M12 5.71c1.5 0 2.85.52 3.91 1.53l2.93-2.93C17.07 2.66 14.76 1.66 12 1.66A10 10 0 0 0 2.87 7.28l3.41 2.64C7.09 7.51 9.34 5.71 12 5.71Z"
       />
     </svg>
@@ -43,9 +44,11 @@ function GoogleGlyph() {
 
 export function LoginPage({
   onNavigate,
+  portalId = 'client',
   initialMode = 'signin',
   resetSuccessBanner = false,
 }: LoginPageProps) {
+  const portal = AUTH_PORTALS[portalId];
   const {
     signInWithGoogle,
     signInWithEmail,
@@ -55,7 +58,11 @@ export function LoginPage({
     clearAuthError,
   } = useAuth();
 
-  const [mode, setMode] = useState<AuthMode>(initialMode);
+  // Registration is strictly permitted only when configured for the portal (Client only)
+  const effectiveInitialMode: AuthMode =
+    portal.allowRegistration && initialMode === 'register' ? 'register' : 'signin';
+
+  const [mode, setMode] = useState<AuthMode>(effectiveInitialMode);
   const [showResetSuccess, setShowResetSuccess] = useState<boolean>(resetSuccessBanner);
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -66,11 +73,14 @@ export function LoginPage({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const pwStrength = evaluatePasswordStrength(password);
+  const isRegister = portal.allowRegistration && mode === 'register';
 
   const switchMode = (nextMode: AuthMode) => {
+    if (nextMode === 'register' && !portal.allowRegistration) return;
     setMode(nextMode);
     setLocalError(null);
     setShowResetSuccess(false);
@@ -92,8 +102,12 @@ export function LoginPage({
     e.preventDefault();
     setLocalError(null);
     clearAuthError();
-    if (!email.includes('@') || password.length < 6) {
-      setLocalError('Enter your registered email address and password.');
+    if (!email.trim().includes('@')) {
+      setLocalError('Enter your registered email address.');
+      return;
+    }
+    if (password.length < 6) {
+      setLocalError('Enter your password (at least 6 characters).');
       return;
     }
     await signInWithEmail(email, password);
@@ -101,6 +115,7 @@ export function LoginPage({
 
   const handleEmailRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!portal.allowRegistration) return;
     setLocalError(null);
     clearAuthError();
     const cleanUser = normalizeUsername(username);
@@ -117,15 +132,25 @@ export function LoginPage({
       return;
     }
     if (cleanUser.length < 3) {
-      setLocalError('Choose a username of at least 3 characters (letters, numbers, dot, dash, or underscore).');
+      setLocalError(
+        'Choose a username of at least 3 characters (letters, numbers, dot, dash, or underscore).',
+      );
       return;
     }
     if (pwStrength.score < 4) {
-      setLocalError('Password must be at least 8 characters and include uppercase, lowercase, a number, and a symbol.');
+      setLocalError(
+        'Password must be at least 8 characters and include uppercase, lowercase, a number, and a symbol.',
+      );
       return;
     }
     if (password !== confirmPassword) {
       setLocalError('Passwords do not match.');
+      return;
+    }
+    if (!acceptedTerms) {
+      setLocalError(
+        'Please confirm you have read and accept the Terms and Conditions (TP-GEN-001) and Client Privacy Policy (TP-GEN-002).',
+      );
       return;
     }
     await signUpWithEmail({
@@ -135,464 +160,464 @@ export function LoginPage({
       country,
       username: cleanUser,
       password,
+      acceptedTerms: true,
     });
   };
 
   const activeError = localError || authError;
+  const forgotPasswordPath =
+    portal.id === 'client' ? '/forgot-password' : `/forgot-password?portal=${portal.id}`;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#050A12] text-[#F8FAFC] relative overflow-x-clip">
-      <AmbientBackdrop />
+    <AuthPortalShell portal={portal} onNavigate={onNavigate}>
+      {/* Portal Header */}
+      <div className="mb-6 space-y-2">
+        <div className="flex items-center gap-2 text-[11px] font-semibold tracking-wider uppercase text-[#4ADE80]">
+          {portal.id === 'client' ? (
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+          ) : (
+            <Lock className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span>{portal.label}</span>
+        </div>
 
-      <header className="sticky top-0 z-30 glass-nav h-16">
-        <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+        <h1 className="font-heading text-2xl sm:text-[1.75rem] font-bold tracking-tight text-[#F8FAFC] leading-tight">
+          {isRegister ? 'Create Client Account' : portal.welcomeTitle}
+        </h1>
+
+        <p className="text-xs sm:text-[13.5px] text-[#94A3B8] leading-relaxed">
+          {isRegister
+            ? 'Register with Google or email to start using TASKPAY.COM. Staff and Admin roles require an authorized invitation.'
+            : portal.welcomeSubtitle}
+        </p>
+      </div>
+
+      {/* Password Reset Confirmation Banner */}
+      {showResetSuccess && (
+        <div
+          role="status"
+          className="mb-5 p-3.5 rounded-xl bg-[#22C55E]/10 border border-[#22C55E]/30 text-xs text-[#BBF7D0] flex items-start justify-between gap-3"
+        >
+          <span>Your password has been updated. Sign in below with your new password.</span>
           <button
             type="button"
-            onClick={() => onNavigate('/')}
-            className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00D98B] rounded-lg cursor-pointer"
+            onClick={() => setShowResetSuccess(false)}
+            className="text-[#4ADE80] hover:text-white font-semibold shrink-0 cursor-pointer"
           >
-            <BrandMark />
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('/')}
-            className="glass-btn inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] rounded-xl cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Back to homepage
+            Dismiss
           </button>
         </div>
-      </header>
+      )}
 
-      <main className="relative z-10 flex-1 flex items-center justify-center px-4 py-10">
-        <div className="w-full max-w-lg glass-panel rounded-2xl p-6 sm:p-9">
-          <div className="flex justify-center mb-5">
-            <div className="w-12 h-12 rounded-2xl bg-[#00D98B]/12 border border-[#00D98B]/25 text-[#00D98B] flex items-center justify-center">
-              <ShieldCheck className="w-6 h-6" />
-            </div>
-          </div>
+      {/* Error Banner */}
+      {activeError && (
+        <div
+          role="alert"
+          className="mb-5 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 flex items-start justify-between gap-3"
+        >
+          <span>{activeError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setLocalError(null);
+              clearAuthError();
+            }}
+            className="text-rose-300 hover:text-white font-semibold shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
-          <div className="text-center mb-6">
-            <h1 className="tp-page-title text-[#F8FAFC] mb-2">
-              {mode === 'signin'
-                ? 'Sign in to your TASKPAYCOM account'
-                : 'Create your TASKPAYCOM account'}
-            </h1>
-            <p className="text-sm text-[#94A3B8] leading-relaxed">
-              {mode === 'signin'
-                ? 'Use Google or your registered email and password. Your account type and permissions are recognized automatically.'
-                : 'Register with Google or email to create a Client account and continue to the 5-step onboarding. Staff and Admin roles require an authorized invitation.'}
-            </p>
-          </div>
-
-          {/* Integrated panel switcher: stays strictly inside the same authentication card */}
-          <div className="grid grid-cols-2 gap-1 p-1 mb-6 bg-[#080F1B]/80 border border-white/[0.08] rounded-xl text-xs font-medium">
-            <button
-              type="button"
-              onClick={() => switchMode('signin')}
-              aria-pressed={mode === 'signin'}
-              className={`py-2.5 px-3 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                mode === 'signin'
-                  ? 'bg-[#00D98B] text-[#050A12] font-semibold'
-                  : 'text-[#94A3B8] hover:text-[#F8FAFC]'
-              }`}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => switchMode('register')}
-              aria-pressed={mode === 'register'}
-              className={`py-2.5 px-3 rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                mode === 'register'
-                  ? 'bg-[#00D98B] text-[#050A12] font-semibold'
-                  : 'text-[#94A3B8] hover:text-[#F8FAFC]'
-              }`}
-            >
-              Create Account
-            </button>
-          </div>
-
-          {showResetSuccess && (
-            <div className="mb-5 p-3.5 rounded-xl bg-[#00D98B]/10 border border-[#00D98B]/30 text-xs text-[#A7F3D0] flex items-start justify-between gap-3">
-              <span>Your password has been updated. Sign in below with your new password.</span>
-              <button
-                type="button"
-                onClick={() => setShowResetSuccess(false)}
-                className="text-[#00D98B] hover:text-white font-semibold shrink-0 cursor-pointer"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {activeError && (
-            <div
-              role="alert"
-              className="mb-5 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 flex items-start justify-between gap-3"
-            >
-              <span>{activeError}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setLocalError(null);
-                  clearAuthError();
-                }}
-                className="text-rose-300 hover:text-white font-semibold shrink-0 cursor-pointer"
-              >
-                Dismiss
-              </button>
-            </div>
-          )}
-
-          {/* Google Authentication: directly available in BOTH Sign In and Registration modes */}
+      {/* Google Authentication */}
+      {portal.showGoogleAuth && (
+        <>
           <button
             type="button"
             onClick={signInWithGoogle}
             disabled={signingIn}
-            className="w-full flex items-center justify-center gap-3 px-5 py-3 rounded-xl bg-white hover:bg-[#F1F5F9] text-[#050A12] text-sm font-semibold transition-all shadow-sm disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+            className="w-full flex items-center justify-center gap-3 px-4 py-3 rounded-xl bg-white hover:bg-[#F1F5F9] text-[#050A12] text-sm font-semibold transition-all shadow-sm disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
           >
             <GoogleGlyph />
-            {signingIn ? 'Verifying Google account...' : 'Continue with Google'}
+            <span>{signingIn ? 'Verifying Google account...' : 'Continue with Google'}</span>
           </button>
 
-          {mode === 'register' && (
-            <p className="mt-2.5 text-center text-[11px] text-[#94A3B8]">
-              Google registration skips re-entering your verified name, email, and profile photo during onboarding.
+          {isRegister && (
+            <p className="mt-2 text-center text-[11px] text-[#94A3B8]">
+              Google registration pre-fills your verified name, email, and profile photo.
             </p>
           )}
 
           <div className="my-5 flex items-center gap-3" aria-hidden="true">
             <span className="h-px flex-1 bg-white/[0.1]" />
             <span className="text-[11px] uppercase tracking-wider text-[#64748B] font-medium whitespace-nowrap">
-              {mode === 'signin' ? 'or sign in with email' : 'or register with email'}
+              {isRegister ? 'or register with email' : 'or continue with email'}
             </span>
             <span className="h-px flex-1 bg-white/[0.1]" />
           </div>
+        </>
+      )}
 
-          {mode === 'signin' ? (
-            <div className="space-y-4">
-              <form onSubmit={handleEmailSignIn} className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="login-email"
-                    className="block text-xs font-medium text-[#CBD5E1] mb-1.5"
-                  >
-                    Email Address
-                  </label>
-                  <input
-                    id="login-email"
-                    type="email"
-                    required
-                    autoComplete="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="tp-input"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="login-password"
-                    className="block text-xs font-medium text-[#CBD5E1] mb-1.5"
-                  >
-                    Password
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="login-password"
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Enter your password"
-                      autoComplete="current-password"
-                      className="tp-input pr-10"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((v) => !v)}
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                  <div className="mt-2 flex items-center justify-end">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        clearAuthError();
-                        setLocalError(null);
-                        onNavigate('/forgot-password');
-                      }}
-                      className="text-xs font-medium text-[#00D98B] hover:text-[#0BE897] underline underline-offset-4 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00D98B] rounded cursor-pointer"
-                    >
-                      Forgot Password?
-                    </button>
-                  </div>
-                </div>
-                <button
-                  type="submit"
-                  disabled={signingIn}
-                  className="cta-emerald-glow w-full py-3 rounded-xl bg-[#00D98B] hover:bg-[#0BE897] text-[#050A12] text-sm font-semibold disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+      {/* Sign In or Client Registration Form */}
+      {!isRegister ? (
+        <form onSubmit={handleEmailSignIn} noValidate className="space-y-4">
+          <div>
+            <label
+              htmlFor="login-email"
+              className="block text-xs font-medium text-[#CBD5E1] mb-1.5"
+            >
+              Email Address
+            </label>
+            <input
+              id="login-email"
+              type="email"
+              required
+              autoComplete="email"
+              value={email}
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (localError) setLocalError(null);
+              }}
+              placeholder="name@example.com"
+              className="tp-auth-input"
+            />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label
+                htmlFor="login-password"
+                className="block text-xs font-medium text-[#CBD5E1]"
+              >
+                Password
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  clearAuthError();
+                  setLocalError(null);
+                  onNavigate(forgotPasswordPath);
+                }}
+                className="text-xs font-medium text-[#4ADE80] hover:text-[#86EFAC] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#22C55E] rounded cursor-pointer whitespace-nowrap"
+              >
+                Forgot Password?
+              </button>
+            </div>
+            <div className="relative">
+              <input
+                id="login-password"
+                type={showPassword ? 'text' : 'password'}
+                required
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (localError) setLocalError(null);
+                }}
+                placeholder="Enter your password"
+                autoComplete="current-password"
+                className="tp-auth-input pr-11"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-[#F8FAFC] transition-colors cursor-pointer"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={signingIn}
+            className="cta-lime-emerald w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-semibold disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+          >
+            {signingIn && <Loader2 className="w-4 h-4 animate-spin" />}
+            <span>{signingIn ? 'Signing in...' : portal.primaryButtonLabel}</span>
+          </button>
+
+          {portal.allowRegistration ? (
+            <p className="pt-2 text-center text-xs text-[#94A3B8]">
+              Don’t have a client account?{' '}
+              <button
+                type="button"
+                onClick={() => switchMode('register')}
+                className="font-semibold text-[#4ADE80] hover:text-[#86EFAC] underline underline-offset-4 cursor-pointer"
+              >
+                Sign Up
+              </button>
+            </p>
+          ) : (
+            <div className="mt-4 p-3 rounded-xl bg-[#060B14]/80 border border-white/[0.08] text-[11px] text-[#94A3B8] leading-relaxed flex items-start gap-2.5">
+              <Lock className="w-3.5 h-3.5 text-[#4ADE80] shrink-0 mt-0.5" />
+              <span>{portal.restrictionNote}</span>
+            </div>
+          )}
+        </form>
+      ) : (
+        <form onSubmit={handleEmailRegister} noValidate className="space-y-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="reg-fullname"
+                className="block text-xs font-medium text-[#CBD5E1] mb-1"
+              >
+                Full Legal Name *
+              </label>
+              <input
+                id="reg-fullname"
+                required
+                autoComplete="name"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                maxLength={100}
+                placeholder="As shown on your payout account"
+                className="tp-auth-input"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="reg-email"
+                className="block text-xs font-medium text-[#CBD5E1] mb-1"
+              >
+                Email Address *
+              </label>
+              <input
+                id="reg-email"
+                type="email"
+                required
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@example.com"
+                className="tp-auth-input"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="reg-country"
+                className="block text-xs font-medium text-[#CBD5E1] mb-1"
+              >
+                Country *
+              </label>
+              <select
+                id="reg-country"
+                value={country}
+                onChange={(e) => handleCountryChange(e.target.value)}
+                className="tp-auth-input"
+              >
+                {COUNTRIES.map((c) => (
+                  <option key={c.code} value={c.name} className="bg-[#080F1B]">
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="reg-username"
+                className="block text-xs font-medium text-[#CBD5E1] mb-1"
+              >
+                Username *
+              </label>
+              <input
+                id="reg-username"
+                required
+                autoComplete="username"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                maxLength={40}
+                placeholder="e.g. wanjiku_m"
+                className="tp-auth-input"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="reg-phone"
+                className="block text-xs font-medium text-[#CBD5E1] mb-1"
+              >
+                Phone Number *
+              </label>
+              <div className="flex gap-2">
+                <select
+                  aria-label="Country dial code"
+                  value={dialCode}
+                  onChange={(e) => setDialCode(e.target.value)}
+                  className="tp-auth-input w-32 shrink-0"
                 >
-                  {signingIn ? 'Signing in...' : 'Sign In'}
-                </button>
-              </form>
+                  {DIAL_CODES.map((d) => (
+                    <option key={d.label} value={d.code} className="bg-[#080F1B]">
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  id="reg-phone"
+                  type="tel"
+                  required
+                  autoComplete="tel-national"
+                  value={phoneLocal}
+                  onChange={(e) => setPhoneLocal(e.target.value)}
+                  maxLength={20}
+                  placeholder="700 000 000"
+                  className="tp-auth-input flex-1 min-w-0"
+                />
+              </div>
+            </div>
 
-              <div className="pt-2">
+            <div>
+              <label
+                htmlFor="reg-password"
+                className="block text-xs font-medium text-[#CBD5E1] mb-1"
+              >
+                Password *
+              </label>
+              <div className="relative">
+                <input
+                  id="reg-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="8+ chars, mixed"
+                  className="tp-auth-input pr-10"
+                />
                 <button
                   type="button"
-                  onClick={() => switchMode('register')}
-                  className="glass-btn w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-xs font-semibold text-[#F8FAFC] hover:text-[#00D98B] transition-colors cursor-pointer"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
                 >
-                  <Mail className="w-3.5 h-3.5" />
-                  Register with Email
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
             </div>
-          ) : (
-            <form onSubmit={handleEmailRegister} className="space-y-3.5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="sm:col-span-2">
-                  <label
-                    htmlFor="reg-fullname"
-                    className="block text-xs font-medium text-[#CBD5E1] mb-1"
-                  >
-                    Full Legal Name *
-                  </label>
-                  <input
-                    id="reg-fullname"
-                    required
-                    autoComplete="name"
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    maxLength={100}
-                    placeholder="As shown on your payout account"
-                    className="tp-input"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label
-                    htmlFor="reg-email"
-                    className="block text-xs font-medium text-[#CBD5E1] mb-1"
-                  >
-                    Email Address *
-                  </label>
-                  <input
-                    id="reg-email"
-                    type="email"
-                    required
-                    autoComplete="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    className="tp-input"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="reg-country"
-                    className="block text-xs font-medium text-[#CBD5E1] mb-1"
-                  >
-                    Country *
-                  </label>
-                  <select
-                    id="reg-country"
-                    value={country}
-                    onChange={(e) => handleCountryChange(e.target.value)}
-                    className="tp-input"
-                  >
-                    {COUNTRIES.map((c) => (
-                      <option key={c.code} value={c.name} className="bg-[#080F1B]">
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label
-                    htmlFor="reg-username"
-                    className="block text-xs font-medium text-[#CBD5E1] mb-1"
-                  >
-                    Username *
-                  </label>
-                  <input
-                    id="reg-username"
-                    required
-                    autoComplete="username"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    maxLength={40}
-                    placeholder="e.g. wanjiku_m"
-                    className="tp-input"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label
-                    htmlFor="reg-phone"
-                    className="block text-xs font-medium text-[#CBD5E1] mb-1"
-                  >
-                    Phone Number *
-                  </label>
-                  <div className="flex gap-2">
-                    <select
-                      aria-label="Country dial code"
-                      value={dialCode}
-                      onChange={(e) => setDialCode(e.target.value)}
-                      className="tp-input w-36 shrink-0"
-                    >
-                      {DIAL_CODES.map((d) => (
-                        <option key={d.label} value={d.code} className="bg-[#080F1B]">
-                          {d.label}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      id="reg-phone"
-                      type="tel"
-                      required
-                      autoComplete="tel-national"
-                      value={phoneLocal}
-                      onChange={(e) => setPhoneLocal(e.target.value)}
-                      maxLength={20}
-                      placeholder="700 000 000"
-                      className="tp-input flex-1"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label
-                    htmlFor="reg-password"
-                    className="block text-xs font-medium text-[#CBD5E1] mb-1"
-                  >
-                    Password *
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="reg-password"
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      autoComplete="new-password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="8+ chars, mixed"
-                      className="tp-input pr-10"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((v) => !v)}
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label
-                    htmlFor="reg-confirm-password"
-                    className="block text-xs font-medium text-[#CBD5E1] mb-1"
-                  >
-                    Confirm Password *
-                  </label>
-                  <input
-                    id="reg-confirm-password"
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    autoComplete="new-password"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Repeat password"
-                    className="tp-input"
-                  />
-                </div>
-              </div>
 
-              {password.length > 0 && (
-                <div className="space-y-1.5 pt-1">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-[#94A3B8]">Password strength</span>
-                    <span
-                      className={
-                        pwStrength.score >= 5
-                          ? 'text-[#00D98B] font-semibold'
-                          : pwStrength.score >= 4
-                            ? 'text-[#38BDF8] font-semibold'
-                            : pwStrength.score >= 3
-                              ? 'text-amber-300 font-semibold'
-                              : 'text-rose-300 font-semibold'
-                      }
-                    >
-                      {pwStrength.label}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-5 gap-1">
-                    {[1, 2, 3, 4, 5].map((i) => (
-                      <div
-                        key={i}
-                        className={`h-1 rounded-full ${
-                          i <= pwStrength.score
-                            ? pwStrength.score >= 5
-                              ? 'bg-[#00D98B]'
-                              : pwStrength.score >= 4
-                                ? 'bg-[#38BDF8]'
-                                : pwStrength.score >= 3
-                                  ? 'bg-amber-400'
-                                  : 'bg-rose-400'
-                            : 'bg-white/10'
-                        }`}
-                      />
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={signingIn}
-                className="cta-emerald-glow w-full py-3 rounded-xl bg-[#00D98B] hover:bg-[#0BE897] text-[#050A12] text-sm font-semibold disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+            <div>
+              <label
+                htmlFor="reg-confirm-password"
+                className="block text-xs font-medium text-[#CBD5E1] mb-1"
               >
-                {signingIn ? 'Creating account...' : 'Create Client Account & Verify Email'}
-              </button>
+                Confirm Password *
+              </label>
+              <input
+                id="reg-confirm-password"
+                type={showPassword ? 'text' : 'password'}
+                required
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Repeat password"
+                className="tp-auth-input"
+              />
+            </div>
+          </div>
 
-              <p className="pt-2 text-center text-xs text-[#94A3B8]">
-                Already have an account?{' '}
-                <button
-                  type="button"
-                  onClick={() => switchMode('signin')}
-                  className="font-semibold text-[#00D98B] hover:text-[#0BE897] underline underline-offset-4 cursor-pointer"
+          {password.length > 0 && (
+            <div className="space-y-1.5 pt-0.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-[#94A3B8]">Password strength</span>
+                <span
+                  className={
+                    pwStrength.score >= 5
+                      ? 'text-[#4ADE80] font-semibold'
+                      : pwStrength.score >= 4
+                        ? 'text-[#38BDF8] font-semibold'
+                        : pwStrength.score >= 3
+                          ? 'text-amber-300 font-semibold'
+                          : 'text-rose-300 font-semibold'
+                  }
                 >
-                  Return to Sign In
-                </button>
-              </p>
-            </form>
+                  {pwStrength.label}
+                </span>
+              </div>
+              <div className="grid grid-cols-5 gap-1">
+                {[1, 2, 3, 4, 5].map((i) => (
+                  <div
+                    key={i}
+                    className={`h-1 rounded-full transition-colors ${
+                      i <= pwStrength.score
+                        ? pwStrength.score >= 5
+                          ? 'bg-[#22C55E]'
+                          : pwStrength.score >= 4
+                            ? 'bg-[#38BDF8]'
+                            : pwStrength.score >= 3
+                              ? 'bg-amber-400'
+                              : 'bg-rose-400'
+                        : 'bg-white/10'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
           )}
 
-          <p className="mt-6 text-center text-xs text-[#94A3B8] leading-relaxed">
-            Access roles and permissions are verified strictly against the central Firestore registry after authentication.
-          </p>
+          <label className="flex items-start gap-2.5 text-xs text-[#CBD5E1] pt-1 cursor-pointer leading-relaxed">
+            <input
+              type="checkbox"
+              checked={acceptedTerms}
+              onChange={(e) => {
+                setAcceptedTerms(e.target.checked);
+                if (localError) setLocalError(null);
+              }}
+              className="mt-0.5 accent-[#22C55E] shrink-0"
+              required
+            />
+            <span>
+              I confirm that I am registering as a <strong>CLIENT</strong> and I have read and accept the{' '}
+              <button
+                type="button"
+                onClick={() => onNavigate('/policies/TP-GEN-001')}
+                className="text-[#4ADE80] hover:underline font-medium cursor-pointer"
+              >
+                Terms and Conditions
+              </button>{' '}
+              and{' '}
+              <button
+                type="button"
+                onClick={() => onNavigate('/policies/TP-GEN-002')}
+                className="text-[#4ADE80] hover:underline font-medium cursor-pointer"
+              >
+                Client Privacy Policy
+              </button>
+              .
+            </span>
+          </label>
 
-          <div className="mt-5 pt-4 border-t border-white/[0.08] flex items-center justify-center gap-5 text-xs text-[#64748B]">
+          <button
+            type="submit"
+            disabled={signingIn}
+            className="cta-lime-emerald w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl text-sm font-semibold disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+          >
+            {signingIn && <Loader2 className="w-4 h-4 animate-spin" />}
+            <span>{signingIn ? 'Creating account...' : 'Create Client Account'}</span>
+          </button>
+
+          <p className="pt-1.5 text-center text-xs text-[#94A3B8]">
+            Already have an account?{' '}
             <button
               type="button"
-              onClick={() => onNavigate('/terms')}
-              className="hover:text-[#CBD5E1] transition-colors cursor-pointer"
+              onClick={() => switchMode('signin')}
+              className="font-semibold text-[#4ADE80] hover:text-[#86EFAC] underline underline-offset-4 cursor-pointer"
             >
-              Terms of Service
+              Sign In
             </button>
-            <span aria-hidden="true">·</span>
-            <button
-              type="button"
-              onClick={() => onNavigate('/privacy')}
-              className="hover:text-[#CBD5E1] transition-colors cursor-pointer"
-            >
-              Privacy Policy
-            </button>
-          </div>
-        </div>
-      </main>
-    </div>
+          </p>
+        </form>
+      )}
+
+      {/* Subtle role verification note */}
+      {portal.allowRegistration && (
+        <p className="mt-5 pt-4 border-t border-white/[0.08] text-center text-[11px] text-[#64748B] leading-relaxed">
+          {portal.restrictionNote}
+        </p>
+      )}
+    </AuthPortalShell>
   );
 }

@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CreditCard,
+  GraduationCap,
   History,
   Home,
   LayoutDashboard,
@@ -21,15 +22,18 @@ import { useAuth } from '../../contexts/AuthContext';
 import { PLANS } from '../../config/brand';
 import { AmbientBackdrop } from '../AmbientBackdrop';
 import { BrandMark } from '../BrandMark';
+import { PolicyReacceptanceBanner } from './PolicyReacceptanceBanner';
 
 export type ClientTab =
   | 'dashboard'
+  | 'academic_requests'
   | 'videos'
   | 'history'
   | 'deposits'
   | 'wallet'
   | 'subscriptions'
   | 'support'
+  | 'compliance'
   | 'notifications'
   | 'profile';
 
@@ -43,12 +47,14 @@ interface ClientShellProps {
 
 const NAV_ITEMS: { id: ClientTab; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'academic_requests', label: 'My Academic Requests', icon: GraduationCap },
   { id: 'videos', label: 'Video Queue', icon: PlaySquare },
   { id: 'history', label: 'Viewing History', icon: History },
   { id: 'deposits', label: 'Deposits', icon: ArrowDownLeft },
   { id: 'wallet', label: 'Wallet & Payouts', icon: Wallet },
   { id: 'subscriptions', label: 'Membership', icon: CreditCard },
   { id: 'support', label: 'Reviews & Support', icon: MessageSquare },
+  { id: 'compliance', label: 'Account Status & Appeals', icon: ShieldCheck },
   { id: 'notifications', label: 'Notifications', icon: Bell },
   { id: 'profile', label: 'Profile & Security', icon: UserCheck },
 ];
@@ -236,7 +242,10 @@ export function ClientShell({ activeTab, onSelectTab, onOpenAdmin, onOpenHome, c
           </button>
         </header>
 
-        <main className="flex-1 p-5 sm:p-8 max-w-6xl w-full mx-auto">{children}</main>
+        <main className="flex-1 p-5 sm:p-8 max-w-6xl w-full mx-auto">
+          <PolicyReacceptanceBanner />
+          {children}
+        </main>
       </div>
     </div>
   );

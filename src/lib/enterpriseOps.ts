@@ -5,6 +5,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db } from './firebase';
+import { CLIENT_ONLY_80_POLICIES } from '../data/policies';
 import { attachAuditLog, attachAuditLogTx } from './audit';
 import { makeReference } from './format';
 import type {
@@ -455,124 +456,6 @@ export const POLICY_CATEGORIES: PolicyCategory[] = [
   'Support & Admin',
 ];
 
-const BASELINE_POLICY_TITLES: Record<PolicyCategory, string[]> = {
-  General: [
-    'Terms of Service',
-    'Platform Acceptable Use Policy',
-    'Client Eligibility & Age Policy',
-    'Single Account Per Person Policy',
-    'Client Terminology & Account Scope',
-    'Service Availability & Maintenance',
-    'Intellectual Property Rights',
-    'Limitation of Liability',
-    'Governing Law & Jurisdiction',
-    'Policy Amendment & Reacceptance',
-    'Force Majeure Notice',
-    'Third-Party Services Disclosure',
-  ],
-  'Assignments & Tasks': [
-    'Marketplace Participation Rules',
-    'Assignment Allocation Fairness',
-    'Submission Quality Standards',
-    '90-Minute Administrative Review SLA',
-    'Correction & Resubmission Policy',
-    'Plagiarism & Original Work Policy',
-    'Assignment Deadline Enforcement',
-    'Dispute Resolution Procedure',
-    'Attachment & Briefing Usage Rules',
-    'Cancelled Assignment Compensation',
-    'Version History Retention Policy',
-    'Client Confidentiality Agreement',
-  ],
-  'Video Watching': [
-    'Video Campaign Viewing Integrity',
-    'Anti-Seeking & Tab-Switch Rules',
-    '20+ Minute Checkpoint Question Policy',
-    'Completion Evidence & Verification',
-    'Five-Gate Payout Verification Policy',
-    'Daily Campaign Limit Rules',
-    'Client Signature Attestation Policy',
-    'Automated Bot & Script Prohibition',
-    'Disqualified Watch Session Appeals',
-    'Sponsor Content Compliance Rules',
-    'Video Assessment Retake Limits',
-  ],
-  'Financial & Wallet': [
-    'Client Wallet Terms & Accounting',
-    'Primary Currency & FX Conversion',
-    'Activation Fee Disclosure Policy',
-    'Premium Subscription Billing Terms',
-    'Premium Renewal, Pause & Cancellation',
-    'Minimum & Maximum Withdrawal Rules',
-    'Daily Withdrawal Limit Policy',
-    'Withdrawal Fee & Exemption Policy',
-    'Mandatory Payout Reference Verification',
-    'Failed Transfer & Refund Handling',
-    'Immutable Ledger Adjustment Policy',
-    'Dual Approval High-Risk Threshold',
-    'Paystack Processing & Settlement',
-    'Tax Responsibility Notice',
-  ],
-  Referrals: [
-    'Referral Program Eligibility',
-    'Referral Code Usage Guidelines',
-    'Commission Qualification Requirements',
-    'Anti-Self-Referral & Fraud Rules',
-    'Duplicate Commission Prevention',
-    'Referral Payout Timing & Disputes',
-    'Promotional Spam Prohibition',
-    'Referral Tier & Bonus Adjustments',
-    'Program Suspension Conditions',
-    'Legacy Referral Preservation Policy',
-  ],
-  'Security & Data': [
-    'Privacy Policy',
-    'Data Retention & Archival Policy',
-    'Email Verification Requirement',
-    'Password Recovery & Session Security',
-    'Multi-Mailbox Gmail Access Control',
-    'Participant-Scoped Messaging Privacy',
-    'Document Upload & Storage Security',
-    'Security Incident Notification',
-    'Suspicious Activity Investigation',
-    'Cookie & Local Storage Notice',
-    'Legacy Student Profile Migration Privacy',
-  ],
-  'Support & Admin': [
-    'Client Support Service Levels',
-    'Complaints Escalation Procedure',
-    'Public Review Moderation Standards',
-    'Homepage Testimonial Selection',
-    'Email Change Verification Protocol',
-    'Phone Correction Verification Protocol',
-    'Account Suspension & Appeal Rights',
-    'Staff Code of Conduct & RBAC',
-    'Immutable Audit Log Governance',
-    'Super Admin Restricted Permissions',
-  ],
-};
-
 export function getBaseline80Policies() {
-  const result: {
-    id: string;
-    title: string;
-    category: PolicyCategory;
-    summary: string;
-    content: string;
-  }[] = [];
-  let idx = 1;
-  for (const category of POLICY_CATEGORIES) {
-    for (const title of BASELINE_POLICY_TITLES[category]) {
-      const code = String(idx).padStart(2, '0');
-      result.push({
-        id: `pol_${code}_${category.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
-        title,
-        category,
-        summary: `Official TASKPAYCOM baseline policy governing ${title.toLowerCase()}.`,
-        content: `TASKPAYCOM Policy #${code} — ${title}\n\nCategory: ${category}\nStatus: Baseline Record\n\nThis policy establishes operational standards, compliance expectations, and client/administrator responsibilities for ${title.toLowerCase()} across the TASKPAYCOM platform. All updates require version tracking and administrative audit logging.`,
-      });
-      idx += 1;
-    }
-  }
-  return result;
+  return CLIENT_ONLY_80_POLICIES;
 }

@@ -1,13 +1,19 @@
 export const BRAND = {
   name: 'TASKPAYCOM',
+  publicName: 'TASKPAY.COM',
   tagline: 'Client Task Rewards & Digital Wallet Platform',
+  publicTagline: 'Work Smarter. Complete Tasks. Earn More.',
   supportEmail: 'support@taskpaycom.com',
+  publicSupportEmail: 'support@taskpay.com',
   bootstrappedSuperAdminEmail: 'tderiv35@gmail.com',
   minWithdrawalUsd: 5,
 } as const;
 
 export const MEDIA = {
-  heroWorkspace: '/src/assets/images/hero_taskora_workspace_1798665374235.jpg',
+  heroWorkspace: '/src/assets/images/hero_taskpay_workspace_1798673078821.jpg',
+  connectComms: '/src/assets/images/taskpay_connect_comms_1798673078097.jpg',
+  paymentsSecurity: '/src/assets/images/taskpay_payments_security_1798673081107.jpg',
+  heroWorkspaceLegacy: '/src/assets/images/hero_taskora_workspace_1798665374235.jpg',
   thumbFintech: '/src/assets/images/video_thumb_fintech_1798665373725.jpg',
   thumbEcommerce: '/src/assets/images/video_thumb_ecommerce_1798665375633.jpg',
   thumbWellness: '/src/assets/images/video_thumb_wellness_1798665373677.jpg',

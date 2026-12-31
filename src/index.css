@@ -222,6 +222,78 @@
   background-size: 64px 64px;
 }
 
+/* Unified TASKPAY.COM Authentication Portal Styles (Doppler-inspired) */
+.cta-lime-emerald {
+  background: linear-gradient(135deg, #84cc16 0%, #22c55e 48%, #00d98b 100%);
+  color: #040a0e;
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+    filter 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow: 0 0 26px -6px rgba(34, 197, 94, 0.65),
+    0 12px 28px -12px rgba(0, 217, 139, 0.5),
+    inset 0 1px rgba(255, 255, 255, 0.45);
+}
+
+.cta-lime-emerald:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  box-shadow: 0 0 36px -4px rgba(132, 204, 22, 0.6),
+    0 16px 32px -10px rgba(0, 217, 139, 0.6),
+    inset 0 1px rgba(255, 255, 255, 0.55);
+}
+
+.tp-auth-input {
+  width: 100%;
+  border-radius: 0.75rem;
+  background-color: rgba(12, 20, 34, 0.68);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(248, 250, 252, 0.11);
+  padding: 0.7rem 0.95rem;
+  font-size: 0.9375rem;
+  color: #f8fafc;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+
+.tp-auth-input::placeholder {
+  color: #64748b;
+}
+
+.tp-auth-input:hover {
+  border-color: rgba(248, 250, 252, 0.2);
+}
+
+.tp-auth-input:focus {
+  outline: none;
+  background-color: rgba(14, 24, 40, 0.85);
+  border-color: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.22);
+}
+
+.auth-geo-left {
+  background-color: #050a14;
+  background-image:
+    radial-gradient(ellipse 80% 60% at 15% 12%, rgba(34, 197, 94, 0.14) 0%, transparent 60%),
+    radial-gradient(ellipse 70% 55% at 88% 82%, rgba(0, 217, 139, 0.08) 0%, transparent 60%),
+    linear-gradient(90deg, rgba(148, 163, 184, 0.04) 1px, transparent 1px),
+    linear-gradient(rgba(148, 163, 184, 0.04) 1px, transparent 1px);
+  background-size: auto, auto, 56px 56px, 56px 56px;
+}
+
+.auth-geo-right {
+  background-color: #04070e;
+  background-image:
+    radial-gradient(ellipse 75% 50% at 50% 0%, rgba(132, 204, 22, 0.07) 0%, transparent 55%),
+    radial-gradient(ellipse 65% 45% at 85% 95%, rgba(56, 189, 248, 0.06) 0%, transparent 60%),
+    repeating-linear-gradient(
+      -35deg,
+      rgba(248, 250, 252, 0.025) 0px,
+      rgba(248, 250, 252, 0.025) 1px,
+      transparent 1px,
+      transparent 44px
+    );
+}
+
 @keyframes tp-aurora-a {
   0%, 100% { opacity: 0.72; transform: translate(0) scale(1); }
   50% { opacity: 0.92; transform: translate(4%, 3%) scale(1.08); }

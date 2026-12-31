@@ -1,34 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  collection,
-  doc,
-  getDocs,
-  limit,
-  query,
-  serverTimestamp,
-  writeBatch,
-} from 'firebase/firestore';
+import { useCallback, useEffect, useState } from 'react';
+import { collection, getDocs, limit, query } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import {
   Palette,
   RefreshCw,
   Scale,
-  Search,
   Settings,
   Sliders,
   Upload,
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType, storage } from '../../lib/firebase';
+import { db, storage } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
-import { attachAuditLog } from '../../lib/audit';
-import {
-  getBaseline80Policies,
-  POLICY_CATEGORIES,
-  saveEnterpriseSettingsWithAudit,
-} from '../../lib/enterpriseOps';
+import { saveEnterpriseSettingsWithAudit } from '../../lib/enterpriseOps';
 import { DEFAULT_PLATFORM_SETTINGS, loadPlatformSettings } from '../../lib/settings';
-import type { LegalPolicyItem, PlatformSettings, PolicyCategory } from '../../types';
-import { StatusLabel } from '../StatusLabel';
+import type { LegalPolicyItem, PlatformSettings } from '../../types';
+import { LegalGovernanceAdmin } from './LegalGovernanceAdmin';
 
 export type PlatformSection = 'portal' | 'brand' | 'config' | 'legal';
 
@@ -47,11 +33,6 @@ export function PlatformControlSuite({ initialSection, onToast }: PlatformContro
 
   // Legal policies state
   const [policies, setPolicies] = useState<LegalPolicyItem[]>([]);
-  const [polSearch, setPolSearch] = useState('');
-  const [polCat, setPolCat] = useState<'all' | PolicyCategory>('all');
-  const [polStatus, setPolStatus] = useState<'all' | 'draft' | 'published' | 'archived'>('all');
-  const [importing, setImporting] = useState(false);
-  const [editingPol, setEditingPol] = useState<LegalPolicyItem | null>(null);
 
   useEffect(() => {
     setSection(initialSection);
@@ -117,102 +98,7 @@ export function PlatformControlSuite({ initialSection, onToast }: PlatformContro
     }
   };
 
-  const initializeBaseline80 = async () => {
-    if (!firebaseUser) return;
-    setImporting(true);
-    try {
-      const baseline = getBaseline80Policies();
-      const existingIds = new Set(policies.map((p) => p.id));
-      const toCreate = baseline.filter((b) => !existingIds.has(b.id));
-      if (toCreate.length === 0) {
-        onToast('success', 'All 80 baseline policy records already exist.');
-        setImporting(false);
-        return;
-      }
-      // Firestore batches max 500 ops; 80 policies fits comfortably in one batch
-      const batch = writeBatch(db);
-      for (const b of toCreate) {
-        batch.set(doc(db, 'legalPolicies', b.id), {
-          id: b.id,
-          title: b.title,
-          category: b.category,
-          status: 'draft',
-          version: '1.0.0',
-          summary: b.summary,
-          content: b.content,
-          requireReacceptance: false,
-          history: [{ version: '1.0.0', updatedAt: new Date().toISOString(), updatedBy: firebaseUser.email || 'super_admin', note: 'Baseline initialized' }],
-          updatedBy: firebaseUser.email || 'super_admin',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      }
-      attachAuditLog(batch, {
-        actorUid: firebaseUser.uid,
-        actorEmail: firebaseUser.email || 'super_admin',
-        action: 'LEGAL_BASELINE_INITIALIZED',
-        targetType: 'legalPolicies',
-        targetId: 'baseline_80',
-        summary: `Initialized ${toCreate.length} missing baseline legal policies (preserved all existing IDs).`,
-      });
-      await batch.commit();
-      onToast('success', `Initialized ${toCreate.length} baseline policy records as drafts.`);
-      await loadAll();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'legalPolicies');
-    } finally {
-      setImporting(false);
-    }
-  };
 
-  const savePolicyEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!firebaseUser || !editingPol) return;
-    try {
-      const nextVer = editingPol.version.trim() || '1.0.1';
-      const batch = writeBatch(db);
-      const history = [
-        ...(editingPol.history || []),
-        { version: nextVer, updatedAt: new Date().toISOString(), updatedBy: firebaseUser.email || 'super_admin', note: `Status: ${editingPol.status}` },
-      ];
-      batch.update(doc(db, 'legalPolicies', editingPol.id), {
-        title: editingPol.title,
-        category: editingPol.category,
-        status: editingPol.status,
-        version: nextVer,
-        summary: editingPol.summary,
-        content: editingPol.content,
-        requireReacceptance: editingPol.requireReacceptance,
-        history,
-        updatedBy: firebaseUser.email || 'super_admin',
-        updatedAt: serverTimestamp(),
-      });
-      attachAuditLog(batch, {
-        actorUid: firebaseUser.uid,
-        actorEmail: firebaseUser.email || 'super_admin',
-        action: 'LEGAL_POLICY_UPDATED',
-        targetType: 'legalPolicies',
-        targetId: editingPol.id,
-        summary: `Updated policy "${editingPol.title}" v${nextVer} (${editingPol.status}).`,
-      });
-      await batch.commit();
-      setEditingPol(null);
-      onToast('success', 'Policy saved with version history.');
-      await loadAll();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `legalPolicies/${editingPol.id}`);
-    }
-  };
-
-  const filteredPolicies = useMemo(() => {
-    const q = polSearch.trim().toLowerCase();
-    return policies.filter((p) => {
-      if (polCat !== 'all' && p.category !== polCat) return false;
-      if (polStatus !== 'all' && p.status !== polStatus) return false;
-      if (q && !`${p.title} ${p.id} ${p.summary}`.toLowerCase().includes(q)) return false;
-      return true;
-    });
-  }, [policies, polSearch, polCat, polStatus]);
 
   return (
     <div className="space-y-6">
@@ -346,92 +232,11 @@ export function PlatformControlSuite({ initialSection, onToast }: PlatformContro
           </div>
         </form>
       ) : (
-        <div className="space-y-4">
-          <div className="glass-panel rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center gap-3">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-[#64748B] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input value={polSearch} onChange={(e) => setPolSearch(e.target.value)} placeholder="Search policy ID, title, or summary..." className="tp-input !pl-9 text-xs" />
-            </div>
-            <select value={polCat} onChange={(e) => setPolCat(e.target.value as 'all' | PolicyCategory)} className="tp-input !w-auto text-xs">
-              <option value="all">All Categories</option>
-              {POLICY_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
-            </select>
-            <select value={polStatus} onChange={(e) => setPolStatus(e.target.value as typeof polStatus)} className="tp-input !w-auto text-xs">
-              <option value="all">All Statuses</option>
-              <option value="draft">Draft</option>
-              <option value="published">Published</option>
-              <option value="archived">Archived</option>
-            </select>
-            <button type="button" disabled={importing} onClick={() => void initializeBaseline80()} className="cta-emerald-glow px-4 py-2 text-xs font-semibold bg-[#00D98B] text-[#050A12] rounded-xl whitespace-nowrap cursor-pointer disabled:opacity-60">
-              {importing ? 'Syncing...' : 'Sync 80 Baseline Policies'}
-            </button>
-          </div>
-
-          <div className="glass-panel rounded-2xl overflow-hidden">
-            {filteredPolicies.length === 0 ? (
-              <div className="p-10 text-center text-sm text-[#94A3B8]">
-                No legal policies stored yet. Click <strong>Sync 80 Baseline Policies</strong> to initialize the preserved-ID baseline catalog as drafts.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-white/[0.08] bg-[#080F1B]/70 text-[#94A3B8] uppercase text-[11px]">
-                      <th className="py-3 px-4">Policy / ID</th>
-                      <th className="py-3 px-3">Category</th>
-                      <th className="py-3 px-3">Version</th>
-                      <th className="py-3 px-3">Reaccept</th>
-                      <th className="py-3 px-3">Status</th>
-                      <th className="py-3 px-4 text-right">Edit</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-white/[0.05]">
-                    {filteredPolicies.map((p) => (
-                      <tr key={p.id}>
-                        <td className="py-3 px-4"><p className="font-semibold text-[#F8FAFC]">{p.title}</p><p className="text-[10px] font-mono text-[#64748B]">{p.id}</p></td>
-                        <td className="py-3 px-3 text-[#CBD5E1]">{p.category}</td>
-                        <td className="py-3 px-3 font-mono">v{p.version}</td>
-                        <td className="py-3 px-3">{p.requireReacceptance ? 'Required' : 'No'}</td>
-                        <td className="py-3 px-3"><StatusLabel status={p.status} /></td>
-                        <td className="py-3 px-4 text-right"><button type="button" onClick={() => setEditingPol(p)} className="text-[#38BDF8] hover:underline cursor-pointer">Edit / Preview</button></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {editingPol && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#050A12]/80 backdrop-blur-sm overflow-y-auto">
-          <form onSubmit={savePolicyEdit} className="glass-panel rounded-2xl w-full max-w-2xl p-6 space-y-4 my-8">
-            <h2 className="text-base font-bold text-[#F8FAFC]">Edit Policy — {editingPol.id}</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <input value={editingPol.title} onChange={(e) => setEditingPol({ ...editingPol, title: e.target.value })} className="tp-input text-xs sm:col-span-2" required />
-              <input value={editingPol.version} onChange={(e) => setEditingPol({ ...editingPol, version: e.target.value })} placeholder="Version" className="tp-input text-xs" required />
-              <select value={editingPol.category} onChange={(e) => setEditingPol({ ...editingPol, category: e.target.value as PolicyCategory })} className="tp-input text-xs">
-                {POLICY_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
-              </select>
-              <select value={editingPol.status} onChange={(e) => setEditingPol({ ...editingPol, status: e.target.value as LegalPolicyItem['status'] })} className="tp-input text-xs">
-                <option value="draft">Draft</option>
-                <option value="published">Published</option>
-                <option value="archived">Archived</option>
-              </select>
-              <label className="flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
-                <input type="checkbox" checked={editingPol.requireReacceptance} onChange={(e) => setEditingPol({ ...editingPol, requireReacceptance: e.target.checked })} className="accent-[#00D98B]" />
-                Require Reacceptance
-              </label>
-            </div>
-            <input value={editingPol.summary} onChange={(e) => setEditingPol({ ...editingPol, summary: e.target.value })} placeholder="Summary" className="tp-input text-xs" />
-            <textarea rows={8} value={editingPol.content} onChange={(e) => setEditingPol({ ...editingPol, content: e.target.value })} className="tp-input text-xs" />
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setEditingPol(null)} className="glass-btn px-4 py-2 text-xs text-[#CBD5E1] rounded-xl cursor-pointer">Cancel</button>
-              <button type="submit" className="cta-emerald-glow px-5 py-2 text-xs font-semibold bg-[#00D98B] text-[#050A12] rounded-xl cursor-pointer">Save Policy</button>
-            </div>
-          </form>
-        </div>
+        <LegalGovernanceAdmin
+          policies={policies}
+          onRefresh={loadAll}
+          onToast={onToast}
+        />
       )}
     </div>
   );

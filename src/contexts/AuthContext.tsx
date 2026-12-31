@@ -35,6 +35,8 @@ import {
 } from '../config/brand';
 import type { RoleInvite, UserPrivateProfile, UserProfile } from '../types';
 import { makeId, todayDateKey } from '../lib/format';
+import { recordPolicyAcceptances } from '../lib/policyAcceptance';
+import { POLICY_DEFAULT_VERSION } from '../data/policies/types';
 import {
   checkResetRateLimit,
   getPasswordResetActionSettings,
@@ -69,6 +71,7 @@ interface AuthContextValue {
     country: string;
     username: string;
     password: string;
+    acceptedTerms?: boolean;
   }) => Promise<boolean>;
   resendVerificationEmail: () => Promise<boolean>;
   requestPasswordReset: (
@@ -188,10 +191,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           ? DEFAULT_ROLE_PERMISSIONS.super_admin
           : pendingInvite?.permissions || [];
 
-        let savedDraft: { fullName?: string; username?: string; country?: string } | null = null;
+        let savedDraft: { fullName?: string; username?: string; country?: string; acceptedTerms?: boolean } | null = null;
         try {
           const rawDraft = window.localStorage.getItem(`taskpaycom_reg_draft_${user.uid}`);
-          if (rawDraft) savedDraft = JSON.parse(rawDraft) as { fullName?: string; username?: string; country?: string };
+          if (rawDraft) {
+            savedDraft = JSON.parse(rawDraft) as {
+              fullName?: string;
+              username?: string;
+              country?: string;
+              acceptedTerms?: boolean;
+            };
+          }
         } catch {
           savedDraft = null;
         }
@@ -249,6 +259,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         } else {
           await setDoc(userRef, payload);
+          if (isVerified && initialRole === 'client' && savedDraft?.acceptedTerms) {
+            void recordPolicyAcceptances({
+              userId: user.uid,
+              clientName: String(payload.displayName || 'Client'),
+              policies: [
+                { id: 'TP-GEN-001', title: 'Terms and Conditions', version: POLICY_DEFAULT_VERSION },
+                { id: 'TP-GEN-002', title: 'Client Privacy Policy', version: POLICY_DEFAULT_VERSION },
+              ],
+              event: 'registration',
+            }).catch((err) => console.warn('Policy acceptance write skipped:', err));
+          }
           if (isVerified && email) {
             void writeAuthLogSafe({
               uid: user.uid,
@@ -388,6 +409,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setAuthError(null);
       } else if (err.code === 'auth/account-exists-with-different-credential') {
         setAuthError('An account already exists with this email using a different sign-in method. Sign in with your existing method first to prevent duplicate accounts.');
+      } else if (err.code === 'auth/popup-blocked') {
+        setAuthError('The sign-in popup was blocked by your browser. Allow popups for this site and try again.');
+      } else if (err.code === 'auth/network-request-failed') {
+        setAuthError('Network connection error. Check your internet connection and try again.');
       } else {
         setAuthError(err.message || 'Unable to sign in with Google right now.');
       }
@@ -407,6 +432,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setAuthError('Email/password sign-in is not yet enabled in Firebase Authentication. Enable the Email/Password provider in your Firebase Console or continue with Google.');
       } else if (err.code === 'auth/invalid-credential' || err.code === 'auth/wrong-password' || err.code === 'auth/user-not-found') {
         setAuthError('Incorrect email or password. If you originally registered with Google, click "Continue with Google".');
+      } else if (err.code === 'auth/invalid-email') {
+        setAuthError('Enter a valid email address (for example, name@example.com).');
+      } else if (err.code === 'auth/user-disabled') {
+        setAuthError('This account has been disabled. Contact support@taskpay.com for assistance.');
+      } else if (err.code === 'auth/network-request-failed') {
+        setAuthError('Network connection error. Check your internet connection and try again.');
       } else if (err.code === 'auth/too-many-requests') {
         setAuthError('Too many attempts. Please wait a moment and try again.');
       } else {
@@ -425,6 +456,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       country: string;
       username: string;
       password: string;
+      acceptedTerms?: boolean;
     }): Promise<boolean> => {
       setSigningIn(true);
       setAuthError(null);
@@ -441,6 +473,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               phone: params.phone.trim().slice(0, 30),
               country: params.country.trim().slice(0, 80),
               username: params.username.trim().replace(/^@/, '').toLowerCase().slice(0, 40),
+              acceptedTerms: Boolean(params.acceptedTerms),
             }),
           );
         } catch {

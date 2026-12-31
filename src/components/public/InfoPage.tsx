@@ -2,18 +2,28 @@ import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Briefcase,
   ChevronDown,
+  Compass,
+  CreditCard,
+  Eye,
+  Headphones,
   HelpCircle,
   Mail,
   MessageSquareWarning,
+  PlayCircle,
+  Share2,
   ShieldCheck,
+  Sparkles,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { BRAND } from '../../config/brand';
 import { DEFAULT_PLATFORM_SETTINGS, loadPlatformSettings } from '../../lib/settings';
 import type { PlatformSettings } from '../../types';
 import { AmbientBackdrop } from '../AmbientBackdrop';
 import { BrandMark } from '../BrandMark';
+import { PublicFooter } from './PublicFooter';
 
 export type InfoPageType = 'about' | 'contact' | 'faq' | 'help' | 'guidelines';
 
@@ -111,6 +121,68 @@ const HELP_TOPICS = [
   },
 ];
 
+const ABOUT_OFFERINGS = [
+  {
+    title: 'Digital Services',
+    body: 'Explore available digital services and submit service requests through a convenient online platform.',
+    icon: Briefcase,
+    accent: 'text-[#00D98B] bg-[#00D98B]/12 border-[#00D98B]/25',
+  },
+  {
+    title: 'Sponsored Video Campaigns',
+    body: 'Discover eligible sponsored video campaigns, participate according to campaign requirements and view the status of your participation.',
+    icon: PlayCircle,
+    accent: 'text-[#38BDF8] bg-[#38BDF8]/12 border-[#38BDF8]/25',
+  },
+  {
+    title: 'Digital Wallet',
+    body: 'View your account balance, review transaction history and monitor payment activities from your personal workplace.',
+    icon: Wallet,
+    accent: 'text-[#00D98B] bg-[#00D98B]/12 border-[#00D98B]/25',
+  },
+  {
+    title: 'Convenient Payments',
+    body: 'Access available payment options and receive transaction confirmations for successfully processed payments.',
+    icon: CreditCard,
+    accent: 'text-[#38BDF8] bg-[#38BDF8]/12 border-[#38BDF8]/25',
+  },
+  {
+    title: 'Referral Opportunities',
+    body: 'Participate in eligible referral programmes and monitor qualifying referrals and applicable rewards.',
+    icon: Share2,
+    accent: 'text-[#00D98B] bg-[#00D98B]/12 border-[#00D98B]/25',
+  },
+  {
+    title: 'Dedicated Customer Support',
+    body: 'Get assistance, submit complaints, ask questions and follow up on issues through our customer support channels.',
+    icon: Headphones,
+    accent: 'text-[#38BDF8] bg-[#38BDF8]/12 border-[#38BDF8]/25',
+  },
+];
+
+const ABOUT_COMMITMENTS = [
+  {
+    title: 'Transparency',
+    body: 'We aim to display applicable prices, charges, payment requirements and service conditions before clients proceed.',
+    icon: Eye,
+  },
+  {
+    title: 'Convenience',
+    body: 'We bring essential digital services and account management features together in one accessible workplace.',
+    icon: Compass,
+  },
+  {
+    title: 'Accountability',
+    body: 'Clients can review their transaction records, service requests and relevant account activities.',
+    icon: ShieldCheck,
+  },
+  {
+    title: 'Customer Experience',
+    body: 'We continuously work to improve accessibility, communication and the overall experience of using TASKPAY.COM.',
+    icon: Sparkles,
+  },
+];
+
 export function InfoPage({
   pageType,
   isAuthenticated,
@@ -136,29 +208,29 @@ export function InfoPage({
 
   const metaByType: Record<InfoPageType, { kicker: string; title: string; subtitle: string }> = {
     about: {
-      kicker: `About ${BRAND.name}`,
-      title: 'An independent digital workplace for verified tasks and wallets',
-      subtitle: settings.brandTagline || BRAND.tagline,
+      kicker: 'ABOUT TASKPAY.COM',
+      title: 'Your Digital Workplace. One Platform. More Possibilities.',
+      subtitle: 'A modern digital platform designed to make accessing services, participating in digital opportunities and managing your account easier.',
     },
     contact: {
       kicker: 'Contact & Support',
-      title: 'Reach the TASKPAYCOM Support & Operations Team',
+      title: `Reach the ${BRAND.publicName} Support & Operations Team`,
       subtitle: 'Use the in-app ticket desk for account-linked complaints, or email our operations team directly.',
     },
     faq: {
       kicker: 'Frequently Asked Questions',
-      title: 'Clear answers about accounts, videos, wallets, and payouts',
-      subtitle: 'Straightforward policies covering how TASKPAYCOM operates across every module.',
+      title: 'Clear answers about accounts, tasks, videos, wallets, and payouts',
+      subtitle: `Straightforward policies covering how ${BRAND.publicName} operates across every module.`,
     },
     help: {
       kicker: 'Help Center',
-      title: 'Step-by-step guidance for using your TASKPAYCOM workplace',
-      subtitle: 'Quick reference guides for onboarding, campaigns, Paystack payments, and withdrawals.',
+      title: `Step-by-step guidance for using your ${BRAND.publicName} workplace`,
+      subtitle: 'Quick reference guides for onboarding, tasks, campaigns, Paystack payments, and withdrawals.',
     },
     guidelines: {
       kicker: 'Community Guidelines',
       title: 'Fair participation and platform integrity standards',
-      subtitle: 'Rules that protect honest clients, advertisers, and financial accuracy across TASKPAYCOM.',
+      subtitle: `Rules that protect honest clients, advertisers, and financial accuracy across ${BRAND.publicName}.`,
     },
   };
 
@@ -183,7 +255,7 @@ export function InfoPage({
             onClick={() => onNavigate('/')}
             className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00D98B] rounded-lg cursor-pointer"
           >
-            <BrandMark />
+            <BrandMark variant="public" />
           </button>
 
           <nav className="hidden md:flex items-center gap-6 text-xs font-medium text-[#CBD5E1]/85">
@@ -221,6 +293,237 @@ export function InfoPage({
         </div>
       </header>
 
+      {pageType === 'about' ? (
+        <main className="relative z-10 flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16 space-y-14">
+          {/* Hero Intro */}
+          <section className="glass-panel rounded-3xl p-7 sm:p-12 border border-white/[0.08] relative overflow-hidden">
+            <div className="absolute -top-24 -right-24 w-72 h-72 rounded-full bg-[#00D98B]/10 blur-3xl pointer-events-none" />
+            <div className="relative max-w-3xl space-y-5">
+              <p className="text-xs font-semibold text-[#00D98B] tracking-[0.18em] uppercase">
+                ABOUT TASKPAY.COM
+              </p>
+              <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-[#F8FAFC] leading-[1.12]">
+                Your Digital Workplace. One Platform. More Possibilities.
+              </h1>
+              <p className="text-base sm:text-lg font-medium text-[#CBD5E1] leading-relaxed">
+                A modern digital platform designed to make accessing services, participating in digital opportunities and managing your account easier.
+              </p>
+              <div className="space-y-3 text-sm sm:text-[15px] text-[#94A3B8] leading-relaxed max-w-2xl">
+                <p>
+                  TASKPAY.COM provides clients with a convenient digital workplace where they can explore available services, participate in eligible sponsored video campaigns, manage their transactions, view their account balances and access customer support.
+                </p>
+                <p>
+                  Our goal is to provide a transparent, accessible and reliable experience where clients can manage their activities in one convenient place.
+                </p>
+              </div>
+              <div className="pt-3 flex flex-wrap items-center gap-3">
+                {isAuthenticated && onEnterPortal ? (
+                  <button
+                    type="button"
+                    onClick={onEnterPortal}
+                    className="cta-emerald-glow inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-[#84CC16] to-[#00D98B] text-[#050A12] text-sm font-semibold hover:brightness-110 transition cursor-pointer"
+                  >
+                    Open Workspace
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/login?mode=register')}
+                      className="cta-emerald-glow inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-[#84CC16] to-[#00D98B] text-[#050A12] text-sm font-semibold hover:brightness-110 transition cursor-pointer"
+                    >
+                      Create Your Client Account
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onOpenAuth}
+                      className="glass-btn px-6 py-3 rounded-xl text-sm font-semibold text-[#F8FAFC] hover:border-[#00D98B]/40 transition cursor-pointer"
+                    >
+                      Sign In
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* What We Offer */}
+          <section className="space-y-6">
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-[#00D98B] tracking-[0.16em] uppercase">
+                Services &amp; Features
+              </p>
+              <h2 className="text-2xl sm:text-3xl font-bold text-[#F8FAFC] tracking-tight">
+                What We Offer
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {ABOUT_OFFERINGS.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <article
+                    key={item.title}
+                    className="glass-card rounded-2xl p-6 border border-white/[0.08] hover:border-[#00D98B]/30 transition-colors flex flex-col gap-3"
+                  >
+                    <div
+                      className={`w-11 h-11 rounded-xl border flex items-center justify-center shrink-0 ${item.accent}`}
+                    >
+                      <Icon className="w-5 h-5" />
+                    </div>
+                    <h3 className="text-base font-semibold text-[#F8FAFC]">{item.title}</h3>
+                    <p className="text-sm text-[#94A3B8] leading-relaxed">{item.body}</p>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Our Commitment */}
+          <section className="space-y-6">
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-[#00D98B] tracking-[0.16em] uppercase">
+                Standards
+              </p>
+              <h2 className="text-2xl sm:text-3xl font-bold text-[#F8FAFC] tracking-tight">
+                Our Commitment
+              </h2>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {ABOUT_COMMITMENTS.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <article
+                    key={item.title}
+                    className="rounded-2xl bg-[#080F1B]/85 border border-white/[0.08] p-5 space-y-3 hover:border-[#00D98B]/25 transition-colors"
+                  >
+                    <div className="w-9 h-9 rounded-xl bg-[#00D98B]/12 border border-[#00D98B]/25 text-[#00D98B] flex items-center justify-center">
+                      <Icon className="w-4 h-4" />
+                    </div>
+                    <h3 className="text-sm font-semibold text-[#F8FAFC]">{item.title}</h3>
+                    <p className="text-xs sm:text-[13px] text-[#94A3B8] leading-relaxed">
+                      {item.body}
+                    </p>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Who Can Use & Our Vision */}
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <article className="lg:col-span-7 glass-card rounded-3xl p-7 sm:p-8 border border-white/[0.08] space-y-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-[#38BDF8]/12 border border-[#38BDF8]/25 text-[#38BDF8] flex items-center justify-center shrink-0">
+                  <Users className="w-5 h-5" />
+                </div>
+                <h2 className="text-xl sm:text-2xl font-bold text-[#F8FAFC] tracking-tight">
+                  Who Can Use TASKPAY.COM?
+                </h2>
+              </div>
+              <div className="space-y-3 text-sm text-[#CBD5E1]/90 leading-relaxed">
+                <p>
+                  TASKPAY.COM is designed for clients who want to access digital services, participate in available campaigns and manage their platform activities online.
+                </p>
+                <p>
+                  Clients can create an account, access their personal workplace and explore the services available to them.
+                </p>
+                <p className="text-[#94A3B8]">
+                  Some services or platform features may require payment or additional eligibility conditions. Applicable requirements are displayed before access or payment.
+                </p>
+              </div>
+            </article>
+
+            <article className="lg:col-span-5 rounded-3xl p-7 sm:p-8 bg-gradient-to-br from-[#0A1A2B] via-[#081322] to-[#06181A] border border-[#00D98B]/20 flex flex-col justify-between gap-6">
+              <div className="space-y-3">
+                <p className="text-xs font-semibold text-[#00D98B] tracking-[0.16em] uppercase">
+                  Looking Ahead
+                </p>
+                <h2 className="text-xl sm:text-2xl font-bold text-[#F8FAFC] tracking-tight">
+                  Our Vision
+                </h2>
+                <p className="text-sm text-[#CBD5E1]/90 leading-relaxed">
+                  To build a trusted and convenient digital workplace that makes online services, digital opportunities and account management more accessible.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-white/[0.08] text-xs font-medium">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/faq')}
+                  className="text-[#00D98B] hover:text-[#0BE897] cursor-pointer"
+                >
+                  Frequently Asked Questions →
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/policies')}
+                  className="text-[#CBD5E1] hover:text-[#F8FAFC] cursor-pointer"
+                >
+                  Legal &amp; Policies →
+                </button>
+              </div>
+            </article>
+          </section>
+
+          {/* Get Started CTA */}
+          <section className="glass-panel rounded-3xl p-8 sm:p-10 border border-[#00D98B]/20 text-center space-y-5">
+            <div className="space-y-2 max-w-xl mx-auto">
+              <h2 className="text-2xl sm:text-3xl font-bold text-[#F8FAFC] tracking-tight">
+                Get Started
+              </h2>
+              <p className="text-sm sm:text-base text-[#94A3B8]">
+                Discover what TASKPAY.COM has to offer.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              {isAuthenticated && onEnterPortal ? (
+                <button
+                  type="button"
+                  onClick={onEnterPortal}
+                  className="cta-emerald-glow inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-[#84CC16] to-[#00D98B] text-[#050A12] text-sm font-semibold hover:brightness-110 transition cursor-pointer"
+                >
+                  Open Workspace
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/login?mode=register')}
+                    className="cta-emerald-glow inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-[#84CC16] to-[#00D98B] text-[#050A12] text-sm font-semibold hover:brightness-110 transition cursor-pointer"
+                  >
+                    Create Your Client Account
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenAuth}
+                    className="glass-btn px-6 py-3 rounded-xl text-sm font-semibold text-[#F8FAFC] hover:border-[#00D98B]/40 transition cursor-pointer"
+                  >
+                    Sign In
+                  </button>
+                </>
+              )}
+            </div>
+            <div className="pt-5 border-t border-white/[0.08] space-y-1 text-xs text-[#94A3B8]">
+              <p className="font-semibold text-[#F8FAFC] tracking-wide">TASKPAY.COM</p>
+              <p>Work Smarter. Access Digital Services. Get More Done.</p>
+              <p className="pt-1">
+                <a
+                  href={`mailto:${settings.supportEmail || BRAND.publicSupportEmail}`}
+                  className="inline-flex items-center gap-1.5 text-[#00D98B] hover:text-[#0BE897]"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  {settings.supportEmail || BRAND.publicSupportEmail}
+                </a>
+              </p>
+            </div>
+          </section>
+        </main>
+      ) : (
       <main className="relative z-10 flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16 space-y-8">
         <div className="glass-panel rounded-2xl p-6 sm:p-10 space-y-8">
           <header className="border-b border-white/[0.08] pb-6">
@@ -230,51 +533,6 @@ export function InfoPage({
             <h1 className="tp-page-title text-[#F8FAFC]">{meta.title}</h1>
             <p className="text-sm text-[#94A3B8] mt-2 leading-relaxed">{meta.subtitle}</p>
           </header>
-
-          {pageType === 'about' && (
-            <div className="space-y-6 text-sm text-[#CBD5E1]/90 leading-relaxed">
-              <p>
-                {BRAND.name} is a standalone platform built to give clients a transparent, structured workplace for completing sponsored video campaigns, reviewing every financial credit inside an auditable ledger, managing optional memberships, and submitting bank or mobile money withdrawal requests.
-              </p>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="glass-card rounded-2xl p-5 space-y-2">
-                  <div className="w-9 h-9 rounded-xl bg-[#00D98B]/12 border border-[#00D98B]/25 text-[#00D98B] flex items-center justify-center">
-                    <ShieldCheck className="w-4 h-4" />
-                  </div>
-                  <h2 className="tp-card-title text-[#F8FAFC]">Role-Isolated Security</h2>
-                  <p className="text-xs text-[#94A3B8] leading-relaxed">
-                    Clients, Staff, Admins, and Super Admins share a single verified login portal while Firestore security rules enforce strict workplace and PII isolation based on trusted UID records.
-                  </p>
-                </div>
-                <div className="glass-card rounded-2xl p-5 space-y-2">
-                  <div className="w-9 h-9 rounded-xl bg-[#38BDF8]/12 border border-[#38BDF8]/25 text-[#38BDF8] flex items-center justify-center">
-                    <Users className="w-4 h-4" />
-                  </div>
-                  <h2 className="tp-card-title text-[#F8FAFC]">Clear Operational Governance</h2>
-                  <p className="text-xs text-[#94A3B8] leading-relaxed">
-                    Every withdrawal, deposit reference, subscription payment, and moderation decision is logged in an immutable audit trail reviewed by authorized operations personnel.
-                  </p>
-                </div>
-              </div>
-              <div className="pt-4 border-t border-white/[0.08] flex flex-wrap gap-3">
-                <button
-                  type="button"
-                  onClick={primaryAction}
-                  className="cta-emerald-glow inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#00D98B] text-[#050A12] text-sm font-semibold hover:bg-[#0BE897] cursor-pointer"
-                >
-                  {primaryLabel}
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/faq')}
-                  className="glass-btn px-5 py-2.5 rounded-xl text-sm font-medium text-[#F8FAFC] cursor-pointer"
-                >
-                  Read FAQ
-                </button>
-              </div>
-            </div>
-          )}
 
           {pageType === 'contact' && (
             <div className="space-y-6">
@@ -288,10 +546,10 @@ export function InfoPage({
                     For general questions, account access issues, privacy requests, or pre-registration inquiries:
                   </p>
                   <a
-                    href={`mailto:${settings.supportEmail || BRAND.supportEmail}`}
+                    href={`mailto:${settings.supportEmail || BRAND.publicSupportEmail}`}
                     className="inline-block text-sm font-semibold text-[#00D98B] underline underline-offset-4 hover:text-[#0BE897]"
                   >
-                    {settings.supportEmail || BRAND.supportEmail}
+                    {settings.supportEmail || BRAND.publicSupportEmail}
                   </a>
                 </div>
 
@@ -410,41 +668,13 @@ export function InfoPage({
             </div>
           )}
 
-          <footer className="pt-6 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-4 text-xs text-[#94A3B8]">
-            <span>© {new Date().getFullYear()} {BRAND.name}</span>
-            <div className="flex flex-wrap items-center gap-4">
-              <button
-                type="button"
-                onClick={() => onNavigate('/terms')}
-                className="hover:text-[#F8FAFC] transition-colors cursor-pointer"
-              >
-                Terms
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('/privacy')}
-                className="hover:text-[#F8FAFC] transition-colors cursor-pointer"
-              >
-                Privacy
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('/guidelines')}
-                className="hover:text-[#F8FAFC] transition-colors cursor-pointer"
-              >
-                Guidelines
-              </button>
-              <button
-                type="button"
-                onClick={() => onNavigate('/login')}
-                className="text-[#00D98B] hover:text-[#0BE897] transition-colors cursor-pointer"
-              >
-                Unified Login
-              </button>
-            </div>
-          </footer>
         </div>
       </main>
+      )}
+
+      <div className="relative z-10">
+        <PublicFooter onNavigate={onNavigate} supportEmail={settings.supportEmail || BRAND.publicSupportEmail} />
+      </div>
     </div>
   );
 }

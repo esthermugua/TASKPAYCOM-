@@ -1,21 +1,28 @@
 import { useEffect, useState } from 'react';
 import {
   collection,
-  doc,
   getDocs,
   limit,
   query,
-  serverTimestamp,
   where,
-  writeBatch,
 } from 'firebase/firestore';
-import { CheckCircle2, Lock, Pause, Play, X } from 'lucide-react';
+import { CheckCircle2, Clock, Lock, Play, ShieldCheck } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { CATEGORIES, PLANS, type PlanTier, type VideoCategory } from '../../config/brand';
-import { formatDuration, formatMoney, makeId, makeReference, todayDateKey } from '../../lib/format';
-import type { VideoCompletion, VideoTask } from '../../types';
+import { formatDuration, formatMoney, todayDateKey } from '../../lib/format';
+import {
+  ATTENDANCE_STATUS_META,
+  loadClientVideoAttendanceHistory,
+} from '../../lib/videoAttendance';
+import type {
+  VideoAttendanceRecord,
+  VideoCompletion,
+  VideoCompletionRecord,
+  VideoTask,
+} from '../../types';
 import { MediaFrame } from '../MediaFrame';
+import { VideoAttendancePlayer } from './VideoAttendancePlayer';
 
 interface VideoTasksViewProps {
   onToast: (type: 'success' | 'error', text: string) => void;
@@ -28,12 +35,10 @@ export function VideoTasksView({ onToast, onGoSubscriptions }: VideoTasksViewPro
   const { authReady, firebaseUser, profile, isAdmin } = useAuth();
   const [tasks, setTasks] = useState<VideoTask[]>([]);
   const [completedIds, setCompletedIds] = useState<Set<string>>(new Set());
+  const [history, setHistory] = useState<VideoAttendanceRecord[]>([]);
   const [filter, setFilter] = useState<'All' | VideoCategory>('All');
   const [loading, setLoading] = useState(true);
   const [activeTask, setActiveTask] = useState<VideoTask | null>(null);
-  const [playing, setPlaying] = useState(false);
-  const [elapsed, setElapsed] = useState(0);
-  const [claiming, setClaiming] = useState(false);
 
   const uid = firebaseUser?.uid;
   const currency = profile?.currency || 'USD';
@@ -48,18 +53,33 @@ export function VideoTasksView({ onToast, onGoSubscriptions }: VideoTasksViewPro
     const load = async () => {
       setLoading(true);
       try {
-        const tasksSnap = await getDocs(query(collection(db, 'videoTasks'), limit(50)));
-        const compSnap = await getDocs(
-          query(
-            collection(db, 'videoCompletions'),
-            where('userId', '==', uid),
-            where('watchDate', '==', todayKey),
-            limit(50),
-          ),
-        );
+        const [tasksSnap, legacyCompSnap, newCompSnap, attHistory] = await Promise.all([
+          getDocs(query(collection(db, 'videoTasks'), limit(50))),
+          getDocs(
+            query(
+              collection(db, 'videoCompletions'),
+              where('userId', '==', uid),
+              where('watchDate', '==', todayKey),
+              limit(50),
+            ),
+          ).catch(() => null),
+          getDocs(
+            query(
+              collection(db, 'videoCompletionRecords'),
+              where('userId', '==', uid),
+              where('watchDate', '==', todayKey),
+              limit(50),
+            ),
+          ).catch(() => null),
+          loadClientVideoAttendanceHistory(uid),
+        ]);
         if (!active) return;
         setTasks(tasksSnap.docs.map((d) => d.data() as VideoTask).filter((t) => t.active));
-        setCompletedIds(new Set(compSnap.docs.map((d) => (d.data() as VideoCompletion).taskId)));
+        const done = new Set<string>();
+        legacyCompSnap?.docs.forEach((d) => done.add((d.data() as VideoCompletion).taskId));
+        newCompSnap?.docs.forEach((d) => done.add((d.data() as VideoCompletionRecord).taskId));
+        setCompletedIds(done);
+        setHistory(attHistory);
       } catch (err) {
         handleFirestoreError(err, OperationType.LIST, 'videoTasks');
       } finally {
@@ -72,106 +92,7 @@ export function VideoTasksView({ onToast, onGoSubscriptions }: VideoTasksViewPro
     };
   }, [authReady, uid, todayKey]);
 
-  useEffect(() => {
-    if (!activeTask || !playing) return;
-    const onVisibility = () => {
-      if (document.hidden) setPlaying(false);
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    const interval = window.setInterval(() => {
-      setElapsed((prev) => {
-        if (prev + 1 >= activeTask.durationSeconds) {
-          setPlaying(false);
-          return activeTask.durationSeconds;
-        }
-        return prev + 1;
-      });
-    }, 1000);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibility);
-      window.clearInterval(interval);
-    };
-  }, [activeTask, playing]);
-
-  const openTask = (task: VideoTask) => {
-    setActiveTask(task);
-    setElapsed(0);
-    setPlaying(true);
-  };
-
-  const closePlayer = () => {
-    setPlaying(false);
-    setActiveTask(null);
-    setElapsed(0);
-  };
-
-  const claimReward = async () => {
-    if (!activeTask || !uid || !profile) return;
-    if (elapsed < activeTask.durationSeconds) {
-      onToast('error', 'Watch the full campaign before claiming your reward.');
-      return;
-    }
-    if (profile.status === 'suspended') {
-      onToast('error', 'Your account is suspended and cannot claim rewards.');
-      return;
-    }
-    if (watchedToday >= plan.dailyVideoLimit) {
-      onToast('error', 'Daily video limit reached. Upgrade your plan for higher daily capacity.');
-      return;
-    }
-    setClaiming(true);
-    const effectiveReward = Number((activeTask.rewardUsd * plan.rewardMultiplier).toFixed(2));
-    const completionId = `${uid}_${activeTask.id}_${todayKey}`;
-    const txId = makeId('tx');
-    const refCode = makeReference('VID');
-
-    try {
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'videoCompletions', completionId), {
-        id: completionId,
-        userId: uid,
-        taskId: activeTask.id,
-        taskTitle: activeTask.title.slice(0, 120),
-        rewardUsd: effectiveReward,
-        watchDate: todayKey,
-        watchedSeconds: activeTask.durationSeconds,
-        createdAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'walletTransactions', txId), {
-        id: txId,
-        userId: uid,
-        type: 'reward',
-        direction: 'credit',
-        amountUsd: effectiveReward,
-        currency,
-        description: `Video reward: ${activeTask.title}`.slice(0, 240),
-        reference: refCode,
-        status: 'completed',
-        createdAt: serverTimestamp(),
-      });
-      batch.update(doc(db, 'users', uid), {
-        walletBalance: Number((profile.walletBalance + effectiveReward).toFixed(2)),
-        totalEarned: Number((profile.totalEarned + effectiveReward).toFixed(2)),
-        videosWatchedToday: watchedToday + 1,
-        lastWatchDate: todayKey,
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
-      setCompletedIds((prev) => new Set(prev).add(activeTask.id));
-      onToast('success', `Credited ${formatMoney(effectiveReward, currency)} to your wallet.`);
-      closePlayer();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'videoCompletions');
-    } finally {
-      setClaiming(false);
-    }
-  };
-
   const filteredTasks = tasks.filter((t) => filter === 'All' || t.category === filter);
-  const watchProgress = activeTask
-    ? Math.min(100, Math.round((elapsed / activeTask.durationSeconds) * 100))
-    : 0;
-  const readyToClaim = !!activeTask && elapsed >= activeTask.durationSeconds;
 
   return (
     <div className="space-y-6">
@@ -179,7 +100,7 @@ export function VideoTasksView({ onToast, onGoSubscriptions }: VideoTasksViewPro
         <div>
           <h1 className="tp-page-title text-[#F8FAFC]">Video Tasks</h1>
           <p className="text-sm text-[#94A3B8] mt-1">
-            {watchedToday} of {plan.dailyVideoLimit} daily slots used · Rewards include your {plan.rewardMultiplier}x {plan.name} multiplier
+            {watchedToday} of {plan.dailyVideoLimit} daily slots used · Active foreground viewing &amp; verification required before review approval
           </p>
         </div>
 
@@ -197,6 +118,14 @@ export function VideoTasksView({ onToast, onGoSubscriptions }: VideoTasksViewPro
             </button>
           ))}
         </div>
+      </div>
+
+      {/* Monitoring Policy Notice */}
+      <div className="rounded-xl bg-[#08101E]/90 border border-white/[0.08] px-4 py-3 flex items-center gap-3 text-xs text-[#94A3B8]">
+        <ShieldCheck className="w-4 h-4 text-[#00D98B] shrink-0" />
+        <span>
+          Completed video sessions are validated on the server and submitted to the review queue before any wallet credit. No camera, microphone, or screen recording is used.
+        </span>
       </div>
 
       {loading ? (
@@ -263,7 +192,7 @@ export function VideoTasksView({ onToast, onGoSubscriptions }: VideoTasksViewPro
                   {doneToday ? (
                     <div className="w-full py-2.5 px-4 rounded-xl bg-[#00D98B]/12 border border-[#00D98B]/25 text-[#00D98B] text-xs font-semibold flex items-center justify-center gap-2">
                       <CheckCircle2 className="w-4 h-4" />
-                      Claimed Today
+                      Submitted Today
                     </div>
                   ) : locked ? (
                     <button
@@ -278,11 +207,11 @@ export function VideoTasksView({ onToast, onGoSubscriptions }: VideoTasksViewPro
                     <button
                       type="button"
                       disabled={watchedToday >= plan.dailyVideoLimit || profile?.status === 'suspended'}
-                      onClick={() => openTask(task)}
+                      onClick={() => setActiveTask(task)}
                       className="cta-emerald-glow w-full py-2.5 px-4 rounded-xl bg-[#00D98B] hover:bg-[#0BE897] disabled:opacity-45 text-[#050A12] text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
-                      Watch &amp; Earn
+                      Start Verified Task
                     </button>
                   )}
                 </div>
@@ -292,93 +221,65 @@ export function VideoTasksView({ onToast, onGoSubscriptions }: VideoTasksViewPro
         </div>
       )}
 
-      {/* Interactive Verified Video Player Modal */}
-      {activeTask && (
-        <div className="fixed inset-0 z-50 bg-[#050A12]/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="video-player-title"
-            className="w-full max-w-2xl glass-panel rounded-2xl overflow-hidden"
-          >
-            <div className="relative aspect-video bg-[#080F1B]">
-              <MediaFrame
-                src={activeTask.thumbnailUrl}
-                alt={activeTask.title}
-                className={`w-full h-full object-cover transition-transform duration-1000 ${playing ? 'scale-105' : 'scale-100 opacity-85'}`}
-                fallbackTitle={activeTask.title}
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#050A12]/95 via-[#050A12]/30 to-[#050A12]/45 flex flex-col justify-between p-5">
-                <div className="flex items-start justify-between gap-4">
-                  <div>
-                    <p className="text-xs text-[#00D98B] font-semibold">{activeTask.brand} · {activeTask.category}</p>
-                    <h2 id="video-player-title" className="font-heading text-lg font-semibold text-[#F8FAFC] leading-snug mt-0.5">
-                      {activeTask.title}
-                    </h2>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={closePlayer}
-                    aria-label="Close video player"
-                    className="p-2 rounded-xl bg-[#050A12]/70 text-[#F8FAFC] hover:bg-[#050A12] border border-white/10 cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between text-xs text-[#E2E8F0] tabular-nums">
-                    <span>{formatDuration(elapsed)} / {formatDuration(activeTask.durationSeconds)}</span>
-                    <span className={readyToClaim ? 'text-[#00D98B] font-semibold' : ''}>
-                      {readyToClaim ? 'Verification Complete' : playing ? 'Active Session Recording' : 'Session Paused'}
-                    </span>
-                  </div>
-                  <div className="h-2 bg-white/15 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-[#00D98B] transition-all duration-300"
-                      style={{ width: `${watchProgress}%` }}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-              <div>
-                <p className="text-sm font-medium text-[#F8FAFC]">
-                  Verified Reward:{' '}
-                  <span className="font-bold text-[#00D98B] tabular-nums">
-                    +{formatMoney(activeTask.rewardUsd * plan.rewardMultiplier, currency)}
-                  </span>
-                </p>
-                <p className="text-xs text-[#94A3B8] mt-0.5">
-                  Timer pauses automatically if you switch browser tabs. Skipping is disabled.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-3 w-full sm:w-auto">
-                {!readyToClaim && (
-                  <button
-                    type="button"
-                    onClick={() => setPlaying((p) => !p)}
-                    className="glass-btn flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-[#F8FAFC] rounded-xl cursor-pointer"
-                  >
-                    {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                    {playing ? 'Pause' : 'Resume'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={!readyToClaim || claiming}
-                  onClick={claimReward}
-                  className="cta-emerald-glow flex-1 sm:flex-none px-5 py-2.5 text-sm font-semibold text-[#050A12] bg-[#00D98B] hover:bg-[#0BE897] disabled:bg-white/10 disabled:text-[#64748B] disabled:shadow-none rounded-xl transition-colors whitespace-nowrap cursor-pointer"
-                >
-                  {claiming ? 'Crediting...' : readyToClaim ? 'Claim Reward' : `${activeTask.durationSeconds - elapsed}s remaining`}
-                </button>
-              </div>
-            </div>
+      {/* Client Attendance History */}
+      {history.length > 0 && (
+        <div className="glass-panel rounded-2xl p-5 space-y-3">
+          <div className="flex items-center gap-2">
+            <Clock className="w-4 h-4 text-[#38BDF8]" />
+            <h2 className="text-sm font-semibold text-[#F8FAFC]">Your Verified Viewing Attendance History</h2>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-white/[0.08] text-[#64748B] uppercase tracking-wider text-[10px]">
+                  <th className="py-2 pr-4">Reference</th>
+                  <th className="py-2 pr-4">Video Task</th>
+                  <th className="py-2 pr-4">Verified Time</th>
+                  <th className="py-2 pr-4">Attendance</th>
+                  <th className="py-2">Review</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/[0.05]">
+                {history.slice(0, 10).map((row) => {
+                  const meta = ATTENDANCE_STATUS_META[row.status];
+                  return (
+                    <tr key={row.id} className="text-[#CBD5E1]">
+                      <td className="py-2.5 pr-4 font-mono text-[11px]">{row.completionRef}</td>
+                      <td className="py-2.5 pr-4">{row.taskTitle}</td>
+                      <td className="py-2.5 pr-4 tabular-nums">
+                        {formatDuration(row.verifiedForegroundSeconds)} ({row.playbackProgressPercent}%)
+                      </td>
+                      <td className="py-2.5 pr-4">
+                        <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${meta.tone}`}>
+                          {meta.label}
+                        </span>
+                      </td>
+                      <td className="py-2.5 capitalize">{row.reviewStatus.replace('_', ' ')}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </div>
+      )}
+
+      {/* Controlled Verified Video Attendance Player */}
+      {activeTask && uid && profile && (
+        <VideoAttendancePlayer
+          task={activeTask}
+          userId={uid}
+          clientName={profile.displayName || profile.email}
+          clientEmail={profile.email}
+          rewardUsd={Number((activeTask.rewardUsd * plan.rewardMultiplier).toFixed(2))}
+          currency={currency}
+          onClose={() => setActiveTask(null)}
+          onCompleted={() => {
+            setCompletedIds((prev) => new Set(prev).add(activeTask.id));
+            void loadClientVideoAttendanceHistory(uid).then(setHistory);
+          }}
+          onToast={onToast}
+        />
       )}
     </div>
   );

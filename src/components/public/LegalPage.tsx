@@ -2,6 +2,7 @@ import { ArrowLeft, Printer } from 'lucide-react';
 import { BRAND } from '../../config/brand';
 import { AmbientBackdrop } from '../AmbientBackdrop';
 import { BrandMark } from '../BrandMark';
+import { PublicFooter } from './PublicFooter';
 
 interface LegalPageProps {
   docType: 'terms' | 'privacy';
@@ -24,14 +25,21 @@ export function LegalPage({ docType, onNavigate }: LegalPageProps) {
             onClick={() => onNavigate('/')}
             className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00D98B] rounded-lg cursor-pointer"
           >
-            <BrandMark />
+            <BrandMark variant="public" />
           </button>
 
           <div className="flex items-center gap-2.5">
             <button
               type="button"
+              onClick={() => onNavigate('/policies')}
+              className="hidden sm:inline-flex glass-btn items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] rounded-xl cursor-pointer whitespace-nowrap"
+            >
+              All Policies
+            </button>
+            <button
+              type="button"
               onClick={() => window.print()}
-              className="glass-btn inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] rounded-xl cursor-pointer"
+              className="glass-btn inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] rounded-xl cursor-pointer whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" />
               Print
@@ -39,7 +47,7 @@ export function LegalPage({ docType, onNavigate }: LegalPageProps) {
             <button
               type="button"
               onClick={() => onNavigate('/')}
-              className="glass-btn inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#F8FAFC] rounded-xl cursor-pointer"
+              className="glass-btn inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#F8FAFC] rounded-xl cursor-pointer whitespace-nowrap"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Home
@@ -52,7 +60,7 @@ export function LegalPage({ docType, onNavigate }: LegalPageProps) {
         <div className="glass-panel rounded-2xl p-6 sm:p-10 space-y-8">
           <header className="border-b border-white/[0.08] pb-6">
             <p className="text-xs font-semibold text-[#00D98B] tracking-wide uppercase mb-2">
-              {BRAND.name} Legal Documentation
+              {BRAND.publicName} Legal Documentation
             </p>
             <h1 className="tp-page-title text-[#F8FAFC]">
               {isTerms ? 'Terms of Service' : 'Privacy Policy'}
@@ -67,7 +75,7 @@ export function LegalPage({ docType, onNavigate }: LegalPageProps) {
               <section className="space-y-2">
                 <h2 className="tp-card-title text-[#F8FAFC]">1. Platform Scope</h2>
                 <p>
-                  {BRAND.name} is an independent client rewards and digital wallet platform where verified clients complete sponsored video campaigns, track credits in an auditable ledger, manage optional subscriptions, and submit withdrawal requests via Paystack.
+                  {BRAND.publicName} is an independent client platform where verified clients manage digital task requests, access approved services, complete authorized video campaigns, track credits in an auditable ledger, manage optional subscriptions, and submit withdrawal requests via Paystack.
                 </p>
               </section>
               <section className="space-y-2">
@@ -92,8 +100,8 @@ export function LegalPage({ docType, onNavigate }: LegalPageProps) {
                 <h2 className="tp-card-title text-[#F8FAFC]">5. Acceptable Conduct &amp; Support</h2>
                 <p>
                   Fraudulent activity, spoofed references, multi-account abuse, or attempts to bypass role controls result in immediate suspension. Inquiries and disputes may be raised via the Support desk or by emailing{' '}
-                  <a href={`mailto:${BRAND.supportEmail}`} className="text-[#00D98B] underline underline-offset-4">
-                    {BRAND.supportEmail}
+                  <a href={`mailto:${BRAND.publicSupportEmail}`} className="text-[#00D98B] underline underline-offset-4">
+                    {BRAND.publicSupportEmail}
                   </a>.
                 </p>
               </section>
@@ -103,7 +111,7 @@ export function LegalPage({ docType, onNavigate }: LegalPageProps) {
               <section className="space-y-2">
                 <h2 className="tp-card-title text-[#F8FAFC]">1. Information We Collect</h2>
                 <p>
-                  When you sign in with Google, {BRAND.name} receives your Firebase UID, verified email address, display name, and optional profile photo URL. During mandatory client onboarding, you provide your preferred currency, country, phone number, and payout destination details.
+                  When you sign in with Google or email, {BRAND.publicName} receives your Firebase UID, verified email address, display name, and optional profile photo URL. During mandatory client onboarding, you provide your preferred currency, country, phone number, and payout destination details.
                 </p>
               </section>
               <section className="space-y-2">
@@ -115,48 +123,58 @@ export function LegalPage({ docType, onNavigate }: LegalPageProps) {
               <section className="space-y-2">
                 <h2 className="tp-card-title text-[#F8FAFC]">3. Authentication &amp; Audit Records</h2>
                 <p>
-                  To protect wallet balances and administrative integrity, {BRAND.name} maintains immutable authentication logs and privileged action audit trails recording event timestamps, actor UIDs, and action summaries.
+                  To protect wallet balances and administrative integrity, {BRAND.publicName} maintains immutable authentication logs and privileged action audit trails recording event timestamps, actor UIDs, and action summaries.
                 </p>
               </section>
               <section className="space-y-2">
                 <h2 className="tp-card-title text-[#F8FAFC]">4. Data Security &amp; Third-Party Services</h2>
                 <p>
-                  Application data is hosted on Google Firebase (Authentication and Cloud Firestore) with default-deny security rules. Payment references are processed via Paystack. {BRAND.name} does not sell client personal information to advertisers or third parties.
+                  Application data is hosted on Google Firebase (Authentication and Cloud Firestore) with default-deny security rules. Payment references are processed via Paystack. {BRAND.publicName} does not sell client personal information to advertisers or third parties.
                 </p>
               </section>
               <section className="space-y-2">
                 <h2 className="tp-card-title text-[#F8FAFC]">5. Contact &amp; Data Requests</h2>
                 <p>
                   To request corrections, export, or removal of personal information, contact{' '}
-                  <a href={`mailto:${BRAND.supportEmail}`} className="text-[#00D98B] underline underline-offset-4">
-                    {BRAND.supportEmail}
+                  <a href={`mailto:${BRAND.publicSupportEmail}`} className="text-[#00D98B] underline underline-offset-4">
+                    {BRAND.publicSupportEmail}
                   </a>.
                 </p>
               </section>
             </div>
           )}
 
-          <footer className="no-print pt-6 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-4 text-xs text-[#94A3B8]">
-            <span>© {new Date().getFullYear()} {BRAND.name}</span>
+          <div className="no-print pt-6 border-t border-white/[0.08] flex flex-wrap items-center justify-between gap-4 text-xs text-[#94A3B8]">
+            <button
+              type="button"
+              onClick={() => onNavigate(isTerms ? '/privacy' : '/terms')}
+              className="text-[#00D98B] hover:text-[#0BE897] transition-colors cursor-pointer"
+            >
+              Read {isTerms ? 'Privacy Policy' : 'Terms of Service'}
+            </button>
             <div className="flex items-center gap-5">
               <button
                 type="button"
-                onClick={() => onNavigate(isTerms ? '/privacy' : '/terms')}
-                className="text-[#00D98B] hover:text-[#0BE897] transition-colors cursor-pointer"
+                onClick={() => onNavigate('/policies')}
+                className="hover:text-[#F8FAFC] transition-colors cursor-pointer"
               >
-                Read {isTerms ? 'Privacy Policy' : 'Terms of Service'}
+                Legal &amp; Policies Centre
               </button>
               <button
                 type="button"
                 onClick={() => onNavigate('/login')}
                 className="hover:text-[#F8FAFC] transition-colors cursor-pointer"
               >
-                Unified Login
+                Sign In
               </button>
             </div>
-          </footer>
+          </div>
         </div>
       </main>
+
+      <div className="no-print relative z-10">
+        <PublicFooter onNavigate={onNavigate} />
+      </div>
     </div>
   );
 }

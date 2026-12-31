@@ -12,22 +12,22 @@ interface AccountStatusGateProps {
 const COPY = {
   unverified: {
     title: 'Email verification required',
-    body: 'TASKPAYCOM requires a verified email address before opening onboarding or any protected workplace. Open the verification link sent to your inbox, then click Refresh status.',
+    body: 'TASKPAY.COM requires a verified email address before opening onboarding or any protected workplace. Open the verification link sent to your inbox, then click Refresh status.',
     tone: 'text-amber-300 bg-amber-500/12 border-amber-500/25',
   },
   pending: {
     title: 'Account pending approval',
-    body: 'Your account is currently awaiting review by the TASKPAYCOM administration team. You will be routed automatically once activated.',
+    body: 'Your account is currently awaiting review by the TASKPAY.COM administration team. You will be routed automatically once activated.',
     tone: 'text-[#38BDF8] bg-[#38BDF8]/12 border-[#38BDF8]/25',
   },
   suspended: {
     title: 'Account suspended',
-    body: `Your access to TASKPAYCOM workplaces has been temporarily suspended. Contact ${BRAND.supportEmail} if you believe this is an error.`,
+    body: `Your access to TASKPAY.COM workplaces has been temporarily suspended. Contact ${BRAND.publicSupportEmail} if you believe this is an error.`,
     tone: 'text-rose-300 bg-rose-500/12 border-rose-500/25',
   },
   disabled: {
     title: 'Account disabled',
-    body: `This account has been disabled and cannot open any protected workplace. Reach out to ${BRAND.supportEmail} for assistance.`,
+    body: `This account has been disabled and cannot open any protected workplace. Reach out to ${BRAND.publicSupportEmail} for assistance.`,
     tone: 'text-rose-300 bg-rose-500/12 border-rose-500/25',
   },
 };
@@ -68,7 +68,7 @@ export function AccountStatusGate({ reason }: AccountStatusGateProps) {
 
       <header className="sticky top-0 z-30 glass-nav h-16">
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between">
-          <BrandMark />
+          <BrandMark variant="public" />
           <span className="text-xs text-[#94A3B8] truncate max-w-[220px]">
             {firebaseUser?.email}
           </span>

@@ -708,12 +708,12 @@ service cloud.firestore {
       }
     }
 
-    // Video Campaigns
+    // Video Campaigns (Public read for active catalog; Staff/Admin managed)
     match /videoTasks/{taskId} {
-      allow get: if isSignedIn() && isValidId(taskId);
-      allow list: if isSignedIn();
+      allow get: if isValidId(taskId) && (existing().active == true || isSignedIn());
+      allow list: if resource.data.active == true || isSignedIn();
       allow create: if isStaffOrAbove() && isValidId(taskId) && isValidVideoTask(incoming()) && incoming().id == taskId && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isStaffOrAbove() && isValidId(taskId) && isValidVideoTask(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'brand', 'category', 'durationSeconds', 'rewardUsd', 'thumbnailUrl', 'description', 'active', 'minTier', 'updatedAt']);
+      allow update: if isStaffOrAbove() && isValidId(taskId) && isValidVideoTask(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'brand', 'category', 'durationSeconds', 'rewardUsd', 'thumbnailUrl', 'description', 'active', 'minTier', 'videoUrl', 'sourceType', 'transcript', 'instructions', 'participationRequirements', 'completionConditions', 'allowedPlaybackSpeed', 'minWatchPercent', 'questionsRequired', 'gracePeriodSeconds', 'verificationIntervalSeconds', 'requireManualReview', 'updatedAt']);
       allow delete: if isAdminOrAbove() && isValidId(taskId);
     }
 
@@ -1125,10 +1125,10 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
     }
 
-    // Marketplace Assignments (Admin/Staff managed; Clients read published/open)
+    // Marketplace Assignments (Public read for published/open catalog; Admin/Staff managed)
     match /assignments/{assignmentId} {
-      allow get: if isValidId(assignmentId) && isSignedIn() && (isStaffOrAbove() || existing().status == 'open' || existing().assignedToUid == request.auth.uid);
-      allow list: if isSignedIn() && (isStaffOrAbove() || resource.data.status == 'open' || resource.data.assignedToUid == request.auth.uid);
+      allow get: if isValidId(assignmentId) && (existing().status == 'open' || (isSignedIn() && (isStaffOrAbove() || existing().assignedToUid == request.auth.uid)));
+      allow list: if resource.data.status == 'open' || (isSignedIn() && (isStaffOrAbove() || resource.data.assignedToUid == request.auth.uid));
       allow create: if isAdminOrAbove() && isValidId(assignmentId) && incoming().id == assignmentId && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isStaffOrAbove() && isValidId(assignmentId) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isSuperAdmin() && isValidId(assignmentId);
@@ -1143,10 +1143,10 @@ service cloud.firestore {
       allow delete: if isSuperAdmin() && isValidId(submissionId);
     }
 
-    // Video Assessments (Dedicated >20m checkpoint + signature assessment catalog)
+    // Video Assessments (Public read for active catalog; Staff/Admin managed)
     match /videoAssessments/{assessmentId} {
-      allow get: if isValidId(assessmentId) && isSignedIn() && (isStaffOrAbove() || existing().status == 'active');
-      allow list: if isSignedIn() && (isStaffOrAbove() || resource.data.status == 'active');
+      allow get: if isValidId(assessmentId) && (existing().status == 'active' || (isSignedIn() && isStaffOrAbove()));
+      allow list: if resource.data.status == 'active' || (isSignedIn() && isStaffOrAbove());
       allow create: if isAdminOrAbove() && isValidId(assessmentId) && incoming().id == assessmentId && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isStaffOrAbove() && isValidId(assessmentId) && incoming().id == existing().id && incoming().updatedAt == request.time;
       allow delete: if isSuperAdmin() && isValidId(assessmentId);
@@ -1218,11 +1218,601 @@ service cloud.firestore {
       allow delete: if isSuperAdmin() && isValidId(policyId);
     }
 
+    // Client Policy Acceptance Records (Immutable; owner creates and reads own; Admins read all)
+    match /policyAcceptances/{acceptanceId} {
+      allow get: if isValidId(acceptanceId) && (existing().userId == request.auth.uid || isAdminOrAbove());
+      allow list: if isAdminOrAbove() || (isVerifiedUser() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(acceptanceId)
+        && incoming().keys().hasAll(['userId', 'clientName', 'policyId', 'policyTitle', 'policyVersion', 'status', 'event', 'acceptedAt'])
+        && incoming().keys().hasOnly(['userId', 'clientName', 'policyId', 'policyTitle', 'policyVersion', 'status', 'event', 'acceptedAt'])
+        && incoming().userId == request.auth.uid
+        && incoming().clientName is string && incoming().clientName.size() >= 1 && incoming().clientName.size() <= 160
+        && incoming().policyId is string && incoming().policyId.size() >= 2 && incoming().policyId.size() <= 64
+        && incoming().policyTitle is string && incoming().policyTitle.size() >= 2 && incoming().policyTitle.size() <= 200
+        && incoming().policyVersion is string && incoming().policyVersion.size() >= 1 && incoming().policyVersion.size() <= 40
+        && incoming().status == 'accepted'
+        && incoming().event in ['registration', 'reacceptance', 'manual']
+        && incoming().acceptedAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Administrator-Controlled Section Access & Payment Configuration
+    function isValidSectionCurrency(c) {
+      return c in ['KES', 'USD', 'NGN', 'GHS', 'ZAR'];
+    }
+
+    function isValidSectionAccessConfig(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'description', 'accessMode', 'amount', 'currency',
+          'paymentType', 'billingPeriod', 'paymentReferencePrefix', 'paymentGateway',
+          'accessDurationDays', 'renewalRequired', 'gracePeriodDays', 'autoExpire',
+          'manualApprovalRequired', 'allowedClientUids', 'allowedAccountGroups',
+          'restrictedMessage', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'description', 'clientTabKey', 'accessMode', 'amount',
+          'promotionalAmount', 'promotionalLabel', 'currency', 'paymentType',
+          'billingPeriod', 'paymentReferencePrefix', 'paymentGateway',
+          'accessDurationDays', 'renewalRequired', 'gracePeriodDays', 'autoExpire',
+          'manualApprovalRequired', 'allowedClientUids', 'allowedAccountGroups',
+          'restrictedMessage', 'previousConfigSnapshot', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 2 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 160
+        && data.description is string && data.description.size() <= 600
+        && (!('clientTabKey' in data) || (data.clientTabKey is string && data.clientTabKey.size() <= 60))
+        && data.accessMode in ['free', 'paid', 'restricted', 'account_based']
+        && isNonNegNumber(data.amount)
+        && (!('promotionalAmount' in data) || data.promotionalAmount == null || isNonNegNumber(data.promotionalAmount))
+        && (!('promotionalLabel' in data) || (data.promotionalLabel is string && data.promotionalLabel.size() <= 120))
+        && isValidSectionCurrency(data.currency)
+        && data.paymentType in ['one_time', 'recurring']
+        && data.billingPeriod in ['none', 'monthly', 'quarterly', 'annual']
+        && data.paymentReferencePrefix is string && data.paymentReferencePrefix.size() <= 24
+        && data.paymentGateway in ['paystack', 'manual_reference']
+        && isNonNegNumber(data.accessDurationDays)
+        && data.renewalRequired is bool
+        && isNonNegNumber(data.gracePeriodDays)
+        && data.autoExpire is bool
+        && data.manualApprovalRequired is bool
+        && data.allowedClientUids is list && data.allowedClientUids.size() <= 500
+        && data.allowedAccountGroups is list && data.allowedAccountGroups.size() <= 20
+        && data.restrictedMessage is string && data.restrictedMessage.size() <= 500
+        && (!('previousConfigSnapshot' in data) || (data.previousConfigSnapshot is string && data.previousConfigSnapshot.size() <= 2500))
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 160
+        && data.updatedAt is timestamp;
+    }
+
+    match /sectionAccessConfigs/{sectionId} {
+      allow get: if isValidId(sectionId) && isVerifiedUser();
+      allow list: if isVerifiedUser();
+      allow create, update: if isSuperAdmin()
+        && isValidId(sectionId)
+        && isValidSectionAccessConfig(incoming())
+        && incoming().id == sectionId
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(sectionId);
+    }
+
+    // Individual Client Section Access Grants (Super Admin write only — prevents self-unlocking)
+    match /clientSectionAccess/{accessId} {
+      allow get: if isValidId(accessId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdminOrAbove());
+      allow list: if isAdminOrAbove() || (isVerifiedUser() && resource.data.userId == request.auth.uid);
+      allow create, update: if isSuperAdmin()
+        && isValidId(accessId)
+        && incoming().id == accessId
+        && incoming().userId is string && incoming().userId.size() >= 1 && incoming().userId.size() <= 128
+        && incoming().sectionId is string && incoming().sectionId.size() >= 1 && incoming().sectionId.size() <= 128
+        && incoming().status in ['active', 'pending_approval', 'expired', 'revoked']
+        && incoming().approvalStatus in ['approved', 'pending', 'rejected']
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(accessId);
+    }
+
+    function isValidSectionAccessPayment(data) {
+      return data.keys().hasAll([
+          'id', 'reference', 'userId', 'clientName', 'clientEmail', 'sectionId',
+          'sectionName', 'expectedAmount', 'amountPaid', 'currency', 'paymentType',
+          'billingPeriod', 'gateway', 'status', 'gatewayStatus', 'accessActivated',
+          'paidAt', 'failureReason', 'refundReason', 'verifiedBy',
+          'verificationReceipt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'reference', 'userId', 'clientName', 'clientEmail', 'sectionId',
+          'sectionName', 'expectedAmount', 'amountPaid', 'currency', 'paymentType',
+          'billingPeriod', 'gateway', 'status', 'gatewayStatus', 'accessActivated',
+          'paidAt', 'failureReason', 'refundReason', 'verifiedBy',
+          'verificationReceipt', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() >= 4 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.reference is string && data.reference.size() >= 4 && data.reference.size() <= 100
+        && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 160
+        && data.clientEmail is string && data.clientEmail.size() >= 3 && data.clientEmail.size() <= 160
+        && data.sectionId is string && data.sectionId.size() >= 1 && data.sectionId.size() <= 128
+        && data.sectionName is string && data.sectionName.size() >= 1 && data.sectionName.size() <= 160
+        && isNonNegNumber(data.expectedAmount)
+        && isNonNegNumber(data.amountPaid)
+        && isValidSectionCurrency(data.currency)
+        && data.paymentType in ['one_time', 'recurring']
+        && data.billingPeriod in ['none', 'monthly', 'quarterly', 'annual']
+        && data.gateway in ['paystack', 'manual_reference']
+        && data.status in ['initiated', 'pending_verification', 'verified', 'failed', 'refund_requested', 'refunded', 'reversed']
+        && data.gatewayStatus is string && data.gatewayStatus.size() <= 80
+        && data.accessActivated is bool
+        && data.paidAt is string && data.paidAt.size() <= 60
+        && data.failureReason is string && data.failureReason.size() <= 400
+        && data.refundReason is string && data.refundReason.size() <= 400
+        && data.verifiedBy is string && data.verifiedBy.size() <= 160
+        && data.verificationReceipt is string && data.verificationReceipt.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Section Access Payments (clients cannot self-mark verified or activate access)
+    match /sectionAccessPayments/{paymentId} {
+      allow get: if isValidId(paymentId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdminOrAbove());
+      allow list: if isAdminOrAbove() || (isVerifiedUser() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(paymentId)
+        && isValidSectionAccessPayment(incoming())
+        && incoming().id == paymentId
+        && incoming().reference == paymentId
+        && incoming().userId == request.auth.uid
+        && incoming().status in ['initiated', 'pending_verification']
+        && incoming().accessActivated == false
+        && incoming().verifiedBy == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(paymentId)
+        && isValidSectionAccessPayment(incoming())
+        && incoming().id == existing().id
+        && incoming().reference == existing().reference
+        && incoming().userId == existing().userId
+        && incoming().sectionId == existing().sectionId
+        && incoming().expectedAmount == existing().expectedAmount
+        && incoming().currency == existing().currency
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() ||
+          (
+            existing().userId == request.auth.uid
+            && existing().status in ['initiated', 'pending_verification']
+            && incoming().status in ['pending_verification', 'failed']
+            && incoming().accessActivated == false
+            && incoming().verifiedBy == ''
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'amountPaid', 'gatewayStatus', 'paidAt',
+              'verificationReceipt', 'failureReason', 'updatedAt'
+            ])
+          ) ||
+          (
+            existing().userId == request.auth.uid
+            && existing().status == 'verified'
+            && incoming().status == 'refund_requested'
+            && incoming().accessActivated == existing().accessActivated
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'refundReason', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // Academic Marketplace Categories (Public read for active; Super Admin write)
+    match /academicCategories/{categoryId} {
+      allow get: if isValidId(categoryId) && (existing().active == true || isAdminOrAbove());
+      allow list: if resource.data.active == true || isAdminOrAbove();
+      allow create, update: if isSuperAdmin()
+        && isValidId(categoryId)
+        && incoming().id == categoryId
+        && incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 120
+        && incoming().active is bool
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(categoryId);
+    }
+
+    // Academic Marketplace Services (Public read for published; Super Admin write)
+    match /academicServices/{serviceId} {
+      allow get: if isValidId(serviceId) && (existing().status == 'published' || isAdminOrAbove());
+      allow list: if resource.data.status == 'published' || isAdminOrAbove();
+      allow create, update: if isSuperAdmin()
+        && isValidId(serviceId)
+        && incoming().id == serviceId
+        && incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 160
+        && incoming().status in ['draft', 'published', 'unpublished', 'archived']
+        && incoming().isPaid is bool
+        && isNonNegNumber(incoming().price)
+        && isValidSectionCurrency(incoming().currency)
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(serviceId);
+    }
+
+    // Academic Service Requests (Owner read/create/narrow-update; Admin/Staff processing)
+    match /academicRequests/{requestId} {
+      allow get: if isValidId(requestId) && isVerifiedUser() && (
+        existing().userId == request.auth.uid ||
+        isAdminOrAbove() ||
+        (isStaffOrAbove() && existing().assignedToUid == request.auth.uid)
+      );
+      allow list: if isAdminOrAbove() ||
+        (isVerifiedUser() && resource.data.userId == request.auth.uid) ||
+        (isStaffOrAbove() && resource.data.assignedToUid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(requestId)
+        && incoming().id == requestId
+        && incoming().reference == requestId
+        && incoming().userId == request.auth.uid
+        && incoming().status in ['submitted', 'awaiting_payment']
+        && incoming().paymentStatus in ['not_required', 'awaiting_payment']
+        && incoming().paymentVerified == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(requestId)
+        && incoming().id == existing().id
+        && incoming().reference == existing().reference
+        && incoming().userId == existing().userId
+        && incoming().serviceId == existing().serviceId
+        && incoming().amount == existing().amount
+        && incoming().currency == existing().currency
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdminOrAbove() ||
+          (isStaffOrAbove() && existing().assignedToUid == request.auth.uid && incoming().paymentVerified == existing().paymentVerified) ||
+          (
+            existing().userId == request.auth.uid
+            && incoming().paymentVerified == false
+            && (
+              (existing().paymentStatus == 'awaiting_payment' && incoming().paymentStatus in ['pending_verification', 'failed'] && incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'paymentReceipt', 'latestUpdate', 'updatedAt'])) ||
+              (existing().status in ['submitted', 'awaiting_payment', 'under_review'] && incoming().status == 'cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'latestUpdate', 'updates', 'updatedAt'])) ||
+              (existing().status == 'awaiting_client_info' && incoming().status == 'under_review' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'latestUpdate', 'updates', 'updatedAt']))
+            )
+          )
+        );
+      allow delete: if isSuperAdmin() && isValidId(requestId);
+    }
+
+    // Independent External Partner Platforms (Public read for published & active; Super Admin write)
+    match /partnerPlatforms/{platformId} {
+      allow get: if isValidId(platformId) && ((existing().published == true && existing().active == true) || isAdminOrAbove());
+      allow list: if (resource.data.published == true && resource.data.active == true) || isAdminOrAbove();
+      allow create, update: if isSuperAdmin()
+        && isValidId(platformId)
+        && incoming().id == platformId
+        && incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 100
+        && incoming().url is string && incoming().url.matches('^https://.*')
+        && (!('logoUrl' in incoming()) || incoming().logoUrl == '' || (incoming().logoUrl is string && (incoming().logoUrl.matches('^https://.*') || incoming().logoUrl.matches('^/logos/[a-zA-Z0-9._-]+$'))))
+        && (!('logoStoragePath' in incoming()) || incoming().logoStoragePath == '' || (incoming().logoStoragePath is string && incoming().logoStoragePath.matches('^partnerLogos/.*')))
+        && (!('logoRemoved' in incoming()) || incoming().logoRemoved is bool)
+        && incoming().published is bool
+        && incoming().active is bool
+        && incoming().comingSoon is bool
+        && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(platformId);
+    }
+
     // Legacy Student Profiles (Preserved read-only; Super Admin migration status tags only)
     match /studentProfiles/{profileId} {
       allow get: if isAdminOrAbove() && isValidId(profileId);
       allow list: if isAdminOrAbove();
       allow update: if isSuperAdmin() && isValidId(profileId) && incoming().diff(existing()).affectedKeys().hasOnly(['migratedToClientUid', 'migrationStatus', 'migrationNote']);
+    }
+
+    // -----------------------------------------------------------------------
+    // Video Task Attendance, Active Viewing & Participation Verification
+    // -----------------------------------------------------------------------
+
+    // Viewing Sessions: clients can only access their own sessions; cannot forge final verification
+    match /videoViewingSessions/{sessionId} {
+      allow get: if isValidId(sessionId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(sessionId)
+        && incoming().id == sessionId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'SESSION_ACTIVE'
+        && incoming().instructionsAcknowledged == true
+        && incoming().monitoringDisclosed == true
+        && incoming().serverReceiptIssued == false
+        && incoming().serverValidationPassed == false
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(sessionId) && isSignedIn() && incoming().updatedAt == request.time && (
+        (
+          existing().userId == request.auth.uid
+          && incoming().userId == existing().userId
+          && incoming().taskId == existing().taskId
+          && incoming().sessionReference == existing().sessionReference
+          && incoming().createdAt == existing().createdAt
+          && existing().status in ['NOT_STARTED', 'SESSION_ACTIVE', 'VERIFICATION_REQUIRED', 'INTERRUPTED']
+          && (
+            incoming().status in ['SESSION_ACTIVE', 'VERIFICATION_REQUIRED', 'INTERRUPTED', 'FAILED']
+            || (
+              incoming().status in ['VIEWING_VERIFIED', 'REVIEW_REQUIRED', 'COMPLETED']
+              && incoming().serverReceiptIssued == true
+              && incoming().serverSignature is string
+              && incoming().serverSignature.matches('^[a-f0-9]{64}$')
+              && incoming().completionRef is string
+              && incoming().completionRef.size() >= 6
+            )
+          )
+        )
+        || (
+          isStaffOrAbove()
+          && incoming().userId == existing().userId
+          && incoming().taskId == existing().taskId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewStatus', 'reviewerNote', 'reviewedBy', 'reviewedAtIso', 'updatedAt'])
+        )
+      );
+      allow delete: if isSuperAdmin() && isValidId(sessionId);
+    }
+
+    // Official Attendance Records: immutable evidence; clients can read own only and cannot edit
+    match /videoAttendanceRecords/{recordId} {
+      allow get: if isValidId(recordId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(recordId)
+        && incoming().id == recordId
+        && (
+          isStaffOrAbove()
+          || (
+            incoming().userId == request.auth.uid
+            && incoming().serverSignature is string
+            && incoming().serverSignature.matches('^[a-f0-9]{64}$')
+            && incoming().completionRef is string
+            && incoming().completionRef.size() >= 6
+          )
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove()
+        && isValidId(recordId)
+        && incoming().userId == existing().userId
+        && incoming().sessionId == existing().sessionId
+        && incoming().serverSignature == existing().serverSignature
+        && incoming().verifiedForegroundSeconds == existing().verifiedForegroundSeconds
+        && incoming().diff(existing()).affectedKeys().hasOnly(['reviewStatus', 'status', 'reviewerNote', 'reviewedBy', 'reviewedAtIso', 'linkedReviewId', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Verification Question Bank: NEVER readable by clients (protects correct answers)
+    match /videoVerificationQuestions/{questionId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isStaffOrAbove()
+        && isValidId(questionId)
+        && incoming().id == questionId
+        && incoming().prompt is string && incoming().prompt.size() >= 5 && incoming().prompt.size() <= 500
+        && incoming().options is list && incoming().options.size() >= 2 && incoming().options.size() <= 6
+        && incoming().correctIndex is int && incoming().correctIndex >= 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove() && isValidId(questionId) && incoming().id == existing().id && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(questionId);
+    }
+
+    // Verification Responses: append-only per client session
+    match /videoVerificationResponses/{responseId} {
+      allow get: if isValidId(responseId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(responseId)
+        && incoming().id == responseId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Session Events: append-only audit trail
+    match /videoSessionEvents/{eventId} {
+      allow get: if isValidId(eventId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(eventId)
+        && incoming().id == eventId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Video Completion Records: unique, duplicate-safe completion linked to task review queue
+    match /videoCompletionRecords/{completionId} {
+      allow get: if isValidId(completionId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(completionId)
+        && incoming().id == completionId
+        && incoming().userId == request.auth.uid
+        && incoming().serverSignature is string
+        && incoming().serverSignature.matches('^[a-f0-9]{64}$')
+        && incoming().reviewStatus == 'pending_review'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove()
+        && isValidId(completionId)
+        && incoming().userId == existing().userId
+        && incoming().serverSignature == existing().serverSignature
+        && incoming().diff(existing()).affectedKeys().hasOnly(['reviewStatus', 'status', 'payoutTxId', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Video Integrity Alerts (Policy & Compliance Centre)
+    match /videoIntegrityAlerts/{alertId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isVerifiedUser()
+        && isValidId(alertId)
+        && incoming().id == alertId
+        && (isStaffOrAbove() || (incoming().userId == request.auth.uid && incoming().status == 'open'))
+        && incoming().severity in ['low', 'medium', 'high']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove()
+        && isValidId(alertId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'investigatedBy', 'resolutionNote', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Policy & Compliance, Fraud Detection, Account Protection & Enforcement
+    // -----------------------------------------------------------------------
+
+    // Policy Rules & Screening Configuration (Admin/Staff read; Super Admin write)
+    match /policyRules/{ruleId} {
+      allow get, list: if isStaffOrAbove();
+      allow create, update: if isSuperAdmin() && isValidId(ruleId) && incoming().updatedAt == request.time;
+      allow delete: if isSuperAdmin() && isValidId(ruleId);
+    }
+
+    match /screeningConfiguration/{configId} {
+      allow get, list: if isStaffOrAbove();
+      allow create, update: if isSuperAdmin() && isValidId(configId) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Versioned Managed Policies (Public read published; Super Admin write)
+    match /managedPolicies/{policyId} {
+      allow get: if isValidId(policyId) && (existing().status == 'published' || isStaffOrAbove());
+      allow list: if resource.data.status == 'published' || isStaffOrAbove();
+      allow create, update: if isSuperAdmin() && isValidId(policyId) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Policy Checks (Staff/Admin read; verified users create own check record via screening result; immutable)
+    match /policyChecks/{checkId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isVerifiedUser()
+        && isValidId(checkId)
+        && (isStaffOrAbove() || incoming().clientUid == request.auth.uid)
+        && incoming().outcome in ['CLEAR', 'REVIEW_REQUIRED', 'FLAGGED', 'HIGH_CONFIDENCE_FRAUD', 'SCAN_FAILED']
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Compliance Alerts (Staff/Admin only read/manage; clients cannot suppress)
+    match /complianceAlerts/{alertId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isVerifiedUser()
+        && isValidId(alertId)
+        && (isStaffOrAbove() || (incoming().clientUid == request.auth.uid && incoming().status == 'open'))
+        && incoming().priority in ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove()
+        && isValidId(alertId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'assignedToUid', 'assignedToEmail', 'acknowledgedBy', 'acknowledgedAtIso', 'updatedAt'])
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Fraud & Violation Investigation Cases (Staff/Admin read/manage; clients cannot alter or read confidential cases)
+    match /fraudCases/{caseId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isVerifiedUser()
+        && isValidId(caseId)
+        && (isStaffOrAbove() || (incoming().clientUid == request.auth.uid && incoming().status in ['NEW', 'AUTOMATICALLY_FLAGGED', 'RESTRICTION_APPLIED']))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove()
+        && isValidId(caseId)
+        && incoming().clientUid == existing().clientUid
+        && incoming().caseReference == existing().caseReference
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Client Account Restrictions (Client reads own active status; cannot modify)
+    match /clientRestrictions/{restrictionId} {
+      allow get: if isValidId(restrictionId) && isSignedIn() && (existing().clientUid == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.clientUid == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(restrictionId)
+        && (isStaffOrAbove() || (incoming().clientUid == request.auth.uid && incoming().appliedByType == 'automated_rule' && incoming().active == true))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove()
+        && isValidId(restrictionId)
+        && incoming().clientUid == existing().clientUid
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Client Compliance Notifications (Owner reads own & can mark read only)
+    match /clientNotifications/{notifId} {
+      allow get: if isValidId(notifId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(notifId)
+        && (isStaffOrAbove() || incoming().userId == request.auth.uid)
+        && incoming().createdAt == request.time;
+      allow update: if isSignedIn() && (
+        (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read']))
+        || isStaffOrAbove()
+      );
+      allow delete: if false;
+    }
+
+    // Client Appeals (Owner reads own & creates; Staff/Admin review)
+    match /appeals/{appealId} {
+      allow get: if isValidId(appealId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isVerifiedUser()
+        && isValidId(appealId)
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'SUBMITTED'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isStaffOrAbove()
+        && isValidId(appealId)
+        && incoming().userId == existing().userId
+        && incoming().caseReference == existing().caseReference
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // Immutable Appeal Decisions (Owner reads own; Staff/Admin create; no update/delete)
+    match /appealDecisions/{decisionId} {
+      allow get: if isValidId(decisionId) && isSignedIn() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isStaffOrAbove() && isValidId(decisionId) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Confidential Investigation Notes & Decisions (STRICTLY Staff/Admin; NEVER clients)
+    match /complianceNotes/{noteId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isStaffOrAbove() && isValidId(noteId) && incoming().authorUid == request.auth.uid && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /complianceDecisions/{decisionId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isStaffOrAbove() && isValidId(decisionId) && incoming().actorUid == request.auth.uid && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Append-Only Immutable Compliance Audit Logs
+    match /complianceAuditLogs/{logId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && (isStaffOrAbove() || incoming().actorType == 'automated_rule')
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Notification Delivery Logs (Staff/Admin read; append-only)
+    match /notificationDeliveryLogs/{logId} {
+      allow get, list: if isStaffOrAbove();
+      allow create: if isVerifiedUser() && isValidId(logId) && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
   }
 }

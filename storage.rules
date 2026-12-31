@@ -1,0 +1,52 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isSuperAdminEmail() {
+      return isSignedIn() && request.auth.token.email.lower() == 'tderiv35@gmail.com';
+    }
+
+    function isAdminOrStaff() {
+      return isSuperAdminEmail() || (
+        isSignedIn() &&
+        firestore.exists(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)) &&
+        firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)).data.role in ['staff', 'admin', 'super_admin']
+      );
+    }
+
+    function isAllowedAcademicFile() {
+      return request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('^(application/pdf|application/msword|application/vnd\\.openxmlformats-officedocument\\.(wordprocessingml\\.document|spreadsheetml\\.sheet|presentationml\\.presentation)|application/vnd\\.ms-excel|text/plain|text/csv|image/png|image/jpeg)$');
+    }
+
+    function isAllowedPartnerLogo() {
+      return request.resource.size > 0
+        && request.resource.size <= 2 * 1024 * 1024
+        && request.resource.contentType.matches('^(image/png|image/jpeg|image/webp|image/svg\\+xml)$');
+    }
+
+    // Client attachments for Academic Marketplace requests
+    match /academicRequests/{userId}/{requestId}/{fileName} {
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdminOrStaff());
+      allow write: if isSignedIn() && request.auth.uid == userId && isAllowedAcademicFile();
+      allow delete: if isSuperAdminEmail();
+    }
+
+    // Official Partner Platform Logos (Public read; Super Admin upload/replace/delete)
+    match /partnerLogos/{platformId}/{fileName} {
+      allow read: if true;
+      allow write: if isSuperAdminEmail() && isAllowedPartnerLogo();
+      allow delete: if isSuperAdminEmail();
+    }
+  }
+}

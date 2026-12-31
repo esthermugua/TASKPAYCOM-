@@ -1,9 +1,10 @@
 interface BrandMarkProps {
   showWordmark?: boolean;
   size?: 'sm' | 'md';
+  variant?: 'default' | 'public';
 }
 
-export function BrandMark({ showWordmark = true, size = 'md' }: BrandMarkProps) {
+export function BrandMark({ showWordmark = true, size = 'md', variant = 'default' }: BrandMarkProps) {
   const iconSize = size === 'sm' ? 'w-7 h-7' : 'w-8 h-8';
   const textSize = size === 'sm' ? 'text-[15px]' : 'text-[17px]';
 
@@ -49,7 +50,15 @@ export function BrandMark({ showWordmark = true, size = 'md' }: BrandMarkProps) 
       </svg>
       {showWordmark && (
         <span className={`font-heading font-bold tracking-tight text-[#F8FAFC] ${textSize}`}>
-          TASKPAY<span className="text-[#00D98B]">COM</span>
+          {variant === 'public' ? (
+            <>
+              TASKPAY<span className="text-[#00D98B]">.COM</span>
+            </>
+          ) : (
+            <>
+              TASKPAY<span className="text-[#00D98B]">COM</span>
+            </>
+          )}
         </span>
       )}
     </span>

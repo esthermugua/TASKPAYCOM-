@@ -156,6 +156,19 @@ export interface VideoTask {
   createdBy: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
+  // Extended Active Viewing & Verification fields
+  videoUrl?: string;
+  sourceType?: 'direct' | 'youtube' | 'guided';
+  transcript?: string;
+  instructions?: string;
+  participationRequirements?: string;
+  completionConditions?: string;
+  allowedPlaybackSpeed?: number;
+  minWatchPercent?: number;
+  questionsRequired?: number;
+  gracePeriodSeconds?: number;
+  verificationIntervalSeconds?: number;
+  requireManualReview?: boolean;
 }
 
 export interface VideoCompletion {
@@ -764,19 +777,62 @@ export type PolicyCategory =
   | 'Security & Data'
   | 'Support & Admin';
 
+export type LegalReviewStatus =
+  | 'draft'
+  | 'internal_review'
+  | 'legal_review_recommended'
+  | 'approved_operational';
+
+export interface PolicyHistoryEntry {
+  version: string;
+  updatedAt: string;
+  updatedBy: string;
+  note: string;
+  status?: 'draft' | 'published' | 'archived';
+}
+
 export interface LegalPolicyItem {
   id: string;
+  slug?: string;
   title: string;
   category: PolicyCategory;
   status: 'draft' | 'published' | 'archived';
   version: string;
+  effectiveDate?: string;
+  lastUpdatedDate?: string;
+  scheduledPublishAt?: string;
   summary: string;
+  keywords?: string[];
+  purpose?: string;
+  scope?: string;
+  definitions?: string[];
+  provisions?: string[];
+  clientResponsibilities?: string[];
+  platformResponsibilities?: string[];
+  proceduresAndExceptions?: string[];
+  enforcement?: string;
+  complaintRoute?: string;
+  relatedPolicyIds?: string[];
+  legalReviewStatus?: LegalReviewStatus;
+  pdfUrl?: string;
   content: string;
   requireReacceptance: boolean;
-  history: { version: string; updatedAt: string; updatedBy: string; note: string }[];
+  history: PolicyHistoryEntry[];
   updatedBy: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
+}
+
+export interface PolicyAcceptanceRecord {
+  id: string;
+  userId: string;
+  clientName: string;
+  policyId: string;
+  policyTitle: string;
+  policyVersion: string;
+  status: 'accepted';
+  event: 'registration' | 'reacceptance' | 'manual';
+  acceptedAt?: Timestamp | null;
 }
 
 export interface LegacyStudentProfile {
@@ -794,5 +850,496 @@ export interface LegacyStudentProfile {
   migrationNote?: string;
   createdAt?: Timestamp | null;
 }
+
+// ==========================================
+// Administrator-Controlled Section Access & Payments
+// ==========================================
+
+export type SectionAccessMode = 'free' | 'paid' | 'restricted' | 'account_based';
+export type SectionPaymentType = 'one_time' | 'recurring';
+export type SectionBillingPeriod = 'none' | 'monthly' | 'quarterly' | 'annual';
+export type SectionCurrency = 'KES' | 'USD' | 'NGN' | 'GHS' | 'ZAR';
+export type SectionGateway = 'paystack' | 'manual_reference';
+
+export interface SectionAccessConfig {
+  id: string;
+  name: string;
+  description: string;
+  clientTabKey?: string;
+  accessMode: SectionAccessMode;
+  amount: number;
+  promotionalAmount: number | null;
+  promotionalLabel: string;
+  currency: SectionCurrency;
+  paymentType: SectionPaymentType;
+  billingPeriod: SectionBillingPeriod;
+  paymentReferencePrefix: string;
+  paymentGateway: SectionGateway;
+  accessDurationDays: number;
+  renewalRequired: boolean;
+  gracePeriodDays: number;
+  autoExpire: boolean;
+  manualApprovalRequired: boolean;
+  allowedClientUids: string[];
+  allowedAccountGroups: string[];
+  restrictedMessage: string;
+  previousConfigSnapshot?: string;
+  updatedBy: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface SectionAccessHistoryEntry {
+  reference: string;
+  amount: number;
+  currency: string;
+  status: string;
+  date: string;
+  note: string;
+}
+
+export interface ClientSectionAccess {
+  id: string;
+  userId: string;
+  clientName: string;
+  clientEmail: string;
+  sectionId: string;
+  sectionName: string;
+  status: 'active' | 'pending_approval' | 'expired' | 'revoked';
+  source: 'payment' | 'manual_grant' | 'account_group' | 'restored';
+  paymentReference: string;
+  amountPaid: number;
+  currency: string;
+  activatedAt: string;
+  expiresAt: string;
+  approvalStatus: 'approved' | 'pending' | 'rejected';
+  reason: string;
+  grantedBy: string;
+  transactionHistory: SectionAccessHistoryEntry[];
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export type SectionAccessPaymentStatus =
+  | 'initiated'
+  | 'pending_verification'
+  | 'verified'
+  | 'failed'
+  | 'refund_requested'
+  | 'refunded'
+  | 'reversed';
+
+export interface SectionAccessPayment {
+  id: string;
+  reference: string;
+  userId: string;
+  clientName: string;
+  clientEmail: string;
+  sectionId: string;
+  sectionName: string;
+  expectedAmount: number;
+  amountPaid: number;
+  currency: SectionCurrency;
+  paymentType: SectionPaymentType;
+  billingPeriod: SectionBillingPeriod;
+  gateway: SectionGateway;
+  status: SectionAccessPaymentStatus;
+  gatewayStatus: string;
+  accessActivated: boolean;
+  paidAt: string;
+  failureReason: string;
+  refundReason: string;
+  verifiedBy: string;
+  verificationReceipt: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+// ==========================================
+// Academic Marketplace & Partner Platforms
+// ==========================================
+
+export type AcademicServiceStatus = 'draft' | 'published' | 'unpublished' | 'archived';
+
+export type AcademicRequestStatus =
+  | 'submitted'
+  | 'under_review'
+  | 'awaiting_payment'
+  | 'payment_verified'
+  | 'accepted'
+  | 'in_progress'
+  | 'awaiting_client_info'
+  | 'completed'
+  | 'rejected'
+  | 'cancelled';
+
+export type AcademicPaymentStatus =
+  | 'not_required'
+  | 'awaiting_payment'
+  | 'pending_verification'
+  | 'verified'
+  | 'failed'
+  | 'refunded';
+
+export interface AcademicCategory {
+  id: string;
+  name: string;
+  description: string;
+  highlights: string[];
+  iconKey: string;
+  iconUrl?: string;
+  active: boolean;
+  displayOrder: number;
+  updatedBy: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface AcademicServiceOption {
+  id: string;
+  label: string;
+  description: string;
+  additionalPrice: number;
+}
+
+export interface AcademicService {
+  id: string;
+  categoryId: string;
+  categoryName: string;
+  name: string;
+  shortDescription: string;
+  description: string;
+  options: AcademicServiceOption[];
+  isPaid: boolean;
+  price: number;
+  currency: SectionCurrency;
+  requirements: string;
+  deliveryTimeframe: string;
+  terms: string;
+  status: AcademicServiceStatus;
+  updatedBy: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface AcademicAttachment {
+  name: string;
+  url: string;
+  storagePath: string;
+  sizeBytes: number;
+  contentType: string;
+  uploadedAt: string;
+}
+
+export interface AcademicRequestUpdateEntry {
+  status: AcademicRequestStatus;
+  message: string;
+  authorName: string;
+  authorRole: string;
+  createdAt: string;
+}
+
+export interface AcademicServiceRequest {
+  id: string;
+  reference: string;
+  userId: string;
+  clientName: string;
+  clientEmail: string;
+  serviceId: string;
+  serviceName: string;
+  categoryId: string;
+  categoryName: string;
+  selectedOptionLabel: string;
+  instructions: string;
+  subjectDiscipline: string;
+  requiredDeliveryDate: string;
+  additionalInfo: string;
+  attachments: AcademicAttachment[];
+  isPaid: boolean;
+  amount: number;
+  currency: SectionCurrency;
+  paymentReference: string;
+  paymentStatus: AcademicPaymentStatus;
+  paymentVerified: boolean;
+  paymentReceipt: string;
+  status: AcademicRequestStatus;
+  assignedToUid: string;
+  assignedToName: string;
+  assignedTeam: string;
+  latestUpdate: string;
+  adminNote: string;
+  updates: AcademicRequestUpdateEntry[];
+  completedAt: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface PartnerPlatform {
+  id: string;
+  name: string;
+  description: string;
+  url: string;
+  logoUrl: string;
+  logoStoragePath?: string;
+  logoRemoved?: boolean;
+  buttonLabel: string;
+  categoryLabel: string;
+  published: boolean;
+  active: boolean;
+  comingSoon: boolean;
+  displayOrder: number;
+  updatedBy: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+// ---------------------------------------------------------------------------
+// Video Task Attendance, Active Viewing & Participation Verification System
+// ---------------------------------------------------------------------------
+
+export type VideoAttendanceStatus =
+  | 'NOT_STARTED'
+  | 'SESSION_ACTIVE'
+  | 'VIEWING_VERIFIED'
+  | 'VERIFICATION_REQUIRED'
+  | 'INTERRUPTED'
+  | 'REVIEW_REQUIRED'
+  | 'COMPLETED'
+  | 'FAILED';
+
+export type VideoEventType =
+  | 'session_started'
+  | 'instructions_acknowledged'
+  | 'tab_hidden'
+  | 'tab_visible'
+  | 'window_blur'
+  | 'window_focus'
+  | 'playback_started'
+  | 'playback_paused'
+  | 'playback_resumed'
+  | 'playback_ended'
+  | 'seek_forward_blocked'
+  | 'seek_backward'
+  | 'speed_change'
+  | 'connection_lost'
+  | 'connection_restored'
+  | 'unexpected_termination'
+  | 'question_presented'
+  | 'question_answered'
+  | 'question_missed'
+  | 'bypass_attempt'
+  | 'completion_requested'
+  | 'completion_rejected';
+
+export type VideoAlertSeverity = 'low' | 'medium' | 'high';
+
+export interface VideoVerificationQuestion {
+  id: string;
+  taskId: string;
+  videoId: string;
+  prompt: string;
+  options: string[];
+  correctIndex: number;
+  explanation?: string;
+  triggerWindowStartPct?: number;
+  triggerWindowEndPct?: number;
+  responseWindowSeconds: number;
+  maxRetries: number;
+  source: 'manual' | 'ai_transcript';
+  active: boolean;
+  createdBy: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface SanitizedVideoQuestion {
+  id: string;
+  taskId: string;
+  prompt: string;
+  options: string[];
+  responseWindowSeconds: number;
+  maxRetries: number;
+  presentedAtIso: string;
+  attemptNumber: number;
+}
+
+export interface VideoVerificationResponse {
+  id: string;
+  sessionId: string;
+  sessionReference: string;
+  userId: string;
+  taskId: string;
+  questionId: string;
+  prompt: string;
+  selectedIndex: number;
+  isCorrect: boolean;
+  responseTimeSeconds: number;
+  attemptNumber: number;
+  timedOut: boolean;
+  feedback?: string;
+  answeredAt: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface VideoSessionEvent {
+  id: string;
+  sessionId: string;
+  sessionReference: string;
+  userId: string;
+  taskId: string;
+  eventType: VideoEventType;
+  detail: string;
+  playbackTimeSeconds: number;
+  playbackRate: number;
+  visibilityState: 'visible' | 'hidden';
+  clientTimestampIso: string;
+  serverTimestampIso: string;
+  createdAt?: Timestamp | null;
+}
+
+export interface VideoViewingSession {
+  id: string;
+  sessionReference: string;
+  userId: string;
+  clientName: string;
+  clientEmail: string;
+  taskId: string;
+  taskTitle: string;
+  videoId: string;
+  status: VideoAttendanceStatus;
+  instructionsAcknowledged: boolean;
+  monitoringDisclosed: boolean;
+  startedAtIso: string;
+  lastHeartbeatAtIso: string;
+  totalElapsedSeconds: number;
+  verifiedForegroundSeconds: number;
+  requiredDurationSeconds: number;
+  playbackProgressSeconds: number;
+  completionPercent: number;
+  videoEnded: boolean;
+  currentPlaybackRate: number;
+  allowedPlaybackSpeed: number;
+  tabVisibilityEventsCount: number;
+  playbackInterruptionsCount: number;
+  seekForwardCount: number;
+  seekBackwardCount: number;
+  speedChangeCount: number;
+  questionsRequired: number;
+  questionsPresentedCount: number;
+  questionsAnsweredCount: number;
+  questionsCorrectCount: number;
+  questionsMissedCount: number;
+  suspiciousScore: number;
+  suspiciousFlags: string[];
+  interruptionHistory: {
+    type: string;
+    detail: string;
+    atIso: string;
+    playbackTimeSeconds: number;
+  }[];
+  serverReceiptIssued: boolean;
+  serverValidationPassed: boolean;
+  serverSignature?: string;
+  completionRef?: string;
+  completedAtIso?: string;
+  reviewStatus?: 'pending_review' | 'approved' | 'rejected' | 'investigating';
+  reviewerNote?: string;
+  reviewedBy?: string;
+  reviewedAtIso?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface VideoAttendanceRecord {
+  id: string;
+  sessionId: string;
+  sessionReference: string;
+  completionRef: string;
+  userId: string;
+  clientName: string;
+  clientEmail: string;
+  taskId: string;
+  taskTitle: string;
+  videoId: string;
+  status: VideoAttendanceStatus;
+  requiredDurationSeconds: number;
+  totalElapsedSeconds: number;
+  verifiedForegroundSeconds: number;
+  playbackProgressPercent: number;
+  videoEnded: boolean;
+  questionsRequired: number;
+  questionsAnswered: number;
+  questionsCorrect: number;
+  questionsMissed: number;
+  tabSwitches: number;
+  playbackInterruptions: number;
+  seekForwardAttempts: number;
+  seekBackwardAttempts: number;
+  speedChanges: number;
+  suspiciousScore: number;
+  suspiciousFlags: string[];
+  serverValidationPassed: boolean;
+  serverValidationSummary: string;
+  serverSignature: string;
+  reviewStatus: 'pending_review' | 'approved' | 'rejected' | 'investigating';
+  reviewerNote?: string;
+  reviewedBy?: string;
+  reviewedAtIso?: string;
+  linkedReviewId?: string;
+  completedAtIso: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface VideoCompletionRecord {
+  id: string;
+  completionRef: string;
+  sessionId: string;
+  sessionReference: string;
+  userId: string;
+  clientName: string;
+  taskId: string;
+  taskTitle: string;
+  videoId: string;
+  watchDate: string;
+  rewardUsd: number;
+  status: VideoAttendanceStatus;
+  reviewStatus: 'pending_review' | 'approved' | 'rejected' | 'investigating';
+  linkedReviewId: string;
+  payoutTxId?: string;
+  serverSignature: string;
+  completedAtIso: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface VideoIntegrityAlert {
+  id: string;
+  sessionId: string;
+  sessionReference: string;
+  userId: string;
+  clientName: string;
+  clientEmail: string;
+  taskId: string;
+  taskTitle: string;
+  alertType:
+    | 'repeated_seeking'
+    | 'failed_verification'
+    | 'rapid_completion'
+    | 'repeated_tab_switch'
+    | 'playback_manipulation'
+    | 'invalid_heartbeat'
+    | 'fabricated_submission'
+    | 'verification_bypass';
+  severity: VideoAlertSeverity;
+  detail: string;
+  evidenceSummary: string;
+  status: 'open' | 'investigating' | 'resolved' | 'dismissed';
+  investigatedBy?: string;
+  resolutionNote?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
 
 
