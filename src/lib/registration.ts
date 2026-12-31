@@ -965,7 +965,10 @@ export async function resubmitClientCorrections(params: {
   if (typeof publicPatch.handle === 'string') {
     const oldHandle = normalizeUsername(params.client.handle || '');
     if (oldHandle && oldHandle !== publicPatch.handle) {
-      batch.delete(doc(db, 'usernames', oldHandle));
+      const oldSnap = await getDoc(doc(db, 'usernames', oldHandle)).catch(() => null);
+      if (oldSnap && oldSnap.exists() && oldSnap.data()?.uid === params.client.uid) {
+        batch.delete(doc(db, 'usernames', oldHandle));
+      }
     }
     if (publicPatch.handle !== oldHandle) {
       batch.set(doc(db, 'usernames', publicPatch.handle), {

@@ -1006,7 +1006,7 @@ service cloud.firestore {
         && incoming().username == username
         && incoming().uid == request.auth.uid
         && incoming().createdAt == request.time;
-      allow delete: if isVerifiedUser() && existing().uid == request.auth.uid;
+      allow delete: if isVerifiedUser() && resource != null && existing().uid == request.auth.uid;
     }
 
     // Hybrid Multi-Mailbox Gmail Registry (never stores OAuth tokens or client secrets)
@@ -1317,7 +1317,11 @@ service cloud.firestore {
 
     // Client Policy Acceptance Records (Immutable; owner creates and reads own; Admins read all)
     match /policyAcceptances/{acceptanceId} {
-      allow get: if isValidId(acceptanceId) && (existing().userId == request.auth.uid || isAdminOrAbove());
+      allow get: if isSignedIn() && isValidId(acceptanceId) && (
+        isAdminOrAbove() ||
+        (resource == null && acceptanceId.matches('^' + request.auth.uid + '__.*')) ||
+        (resource != null && existing().userId == request.auth.uid)
+      );
       allow list: if isAdminOrAbove() || (isVerifiedUser() && resource.data.userId == request.auth.uid);
       allow create: if isVerifiedUser()
         && isValidId(acceptanceId)
@@ -2043,8 +2047,8 @@ service cloud.firestore {
     match /clientReferrals/{referredUid} {
       allow get: if isValidId(referredUid) && isSignedIn() && (
         isAdminOrAbove() ||
-        existing().referrerUid == request.auth.uid ||
-        existing().referredUid == request.auth.uid
+        (resource == null && referredUid == request.auth.uid) ||
+        (resource != null && (existing().referrerUid == request.auth.uid || existing().referredUid == request.auth.uid))
       );
       allow list: if isAdminOrAbove() || (
         isSignedIn() && (

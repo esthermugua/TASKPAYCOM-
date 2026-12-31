@@ -35,8 +35,10 @@ import {
 } from '../config/brand';
 import type { RoleInvite, UserPrivateProfile, UserProfile } from '../types';
 import { makeId, todayDateKey } from '../lib/format';
-import { recordPolicyAcceptances } from '../lib/policyAcceptance';
-import { POLICY_DEFAULT_VERSION } from '../data/policies/types';
+import {
+  REGISTRATION_REQUIRED_POLICIES,
+  recordPolicyAcceptances,
+} from '../lib/policyAcceptance';
 import {
   ensureClientReferralCode,
   normalizeReferralCode,
@@ -247,7 +249,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           uid: user.uid,
           email: email.slice(0, 160),
           displayName: (savedDraft?.fullName || user.displayName || email.split('@')[0] || 'Client').slice(0, 100),
-          handle: (savedDraft?.username || '').slice(0, 40),
+          // Do not copy an unreserved draft username onto users/{uid} before OnboardingFlow atomically reserves usernames/{handle}
+          handle: '',
           photoURL: (user.photoURL || '').slice(0, 500),
           role: initialRole,
           department: initialDepartment.slice(0, 80),
@@ -333,10 +336,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             void recordPolicyAcceptances({
               userId: user.uid,
               clientName: String(payload.displayName || 'Client'),
-              policies: [
-                { id: 'TP-GEN-001', title: 'Terms and Conditions', version: POLICY_DEFAULT_VERSION },
-                { id: 'TP-GEN-002', title: 'Client Privacy Policy', version: POLICY_DEFAULT_VERSION },
-              ],
+              policies: REGISTRATION_REQUIRED_POLICIES,
               event: 'registration',
             }).catch((err) => console.warn('Policy acceptance write skipped:', err));
           }
@@ -812,7 +812,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setProfile(snap.data() as UserProfile);
           setAuthError(null);
         }
-        void loadPrivateProfile(refreshed.uid);
+        await loadPrivateProfile(refreshed.uid);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

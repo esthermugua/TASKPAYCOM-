@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { doc, getDoc, serverTimestamp, writeBatch } from 'firebase/firestore';
+import { doc, getDoc, getDocFromServer, serverTimestamp, writeBatch } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import {
   ArrowLeft,
@@ -28,6 +28,11 @@ import {
   emitAdminRegistrationAlert,
   generateRegistrationReference,
 } from '../../lib/registration';
+import {
+  REGISTRATION_REQUIRED_POLICIES,
+  buildAcceptanceDocId,
+  queueMissingPolicyAcceptances,
+} from '../../lib/policyAcceptance';
 import { useAuth } from '../../contexts/AuthContext';
 import { CURRENCY_CONFIG, type CurrencyCode } from '../../config/brand';
 import {
@@ -57,7 +62,7 @@ const STEP_LABELS: Array<{ num: StepNum; label: string }> = [
 ];
 
 export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
-  const { firebaseUser, profile, privateProfile, refreshPrivateProfile, signOut } = useAuth();
+  const { firebaseUser, profile, privateProfile, refreshAccount, refreshPrivateProfile, signOut } = useAuth();
   const draftKey = firebaseUser ? `taskpaycom_reg_draft_${firebaseUser.uid}` : '';
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -173,6 +178,14 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       if (typeof d.businessLocation === 'string' && d.businessLocation) setBusinessLocation(d.businessLocation);
       if (typeof d.businessWebsite === 'string' && d.businessWebsite) setBusinessWebsite(d.businessWebsite);
       if (typeof d.businessRegNumber === 'string' && d.businessRegNumber) setBusinessRegNumber(d.businessRegNumber);
+      if (typeof d.currency === 'string' && d.currency in CURRENCY_CONFIG) {
+        setCurrency(d.currency as CurrencyCode);
+      }
+      if (typeof d.photoURL === 'string' && d.photoURL && !photoURL) setPhotoURL(d.photoURL);
+      if (typeof d.referralCode === 'string' && d.referralCode && !referralCode) setReferralCode(d.referralCode);
+      if (typeof d.termsAccepted === 'boolean' && d.termsAccepted) setTermsAccepted(true);
+      if (typeof d.privacyAccepted === 'boolean' && d.privacyAccepted) setPrivacyAccepted(true);
+      if (typeof d.accuracyConfirmed === 'boolean' && d.accuracyConfirmed) setAccuracyConfirmed(true);
       if (typeof d.step === 'number' && d.step >= 1 && d.step <= 5) setStep(d.step as StepNum);
     } catch {
       // Ignore malformed draft
@@ -323,6 +336,12 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
           businessLocation,
           businessWebsite,
           businessRegNumber,
+          currency,
+          photoURL,
+          referralCode: normalizeReferralCode(referralCode),
+          termsAccepted,
+          privacyAccepted,
+          accuracyConfirmed,
         }),
       );
     } catch {
@@ -465,26 +484,22 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
     const nowIso = new Date().toISOString();
     const fullPhone = `${dialCode} ${phoneLocal.trim()}`.trim().slice(0, 30);
     const regRef = profile?.registrationReference || generateRegistrationReference(firebaseUser.uid);
-    const history = appendHistoryEntry(profile?.registrationHistory, {
-      stage: firebaseUser.emailVerified ? 'pending_admin_review' : 'pending_email_verification',
-      title: 'Registration Submitted',
-      detail: `Registration ${regRef} submitted for verification and administrator review.`,
-      actorEmail: firebaseUser.email || '',
-      timestampIso: nowIso,
-    });
+    let failedOperation = 'validate registration session';
 
     try {
-      // Ensure Auth session is initialized and active UID matches the document being written
+      // Ensure Auth session is initialized and active UID matches the profile being saved
       if (typeof auth.authStateReady === 'function') {
         await auth.authStateReady();
       }
       if (!auth.currentUser || auth.currentUser.uid !== firebaseUser.uid) {
-        setError('Your sign-in session is not ready or expired. Please sign in again and re-submit your registration.');
+        persistDraftLocally(5);
+        setError('Your sign-in session is not ready or expired. Please sign in again and re-submit your registration. Your details are saved on this device.');
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
 
-      // Reload Auth user once in case verification link was just clicked in another tab
+      // Reload Auth user in case email verification link was just clicked in another tab
+      failedOperation = 'reload Firebase Authentication user';
       try {
         await auth.currentUser.reload();
       } catch {
@@ -492,7 +507,8 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       }
       const activeUser = auth.currentUser;
       if (!activeUser || activeUser.uid !== firebaseUser.uid) {
-        setError('Your sign-in session is not ready or expired. Please sign in again and re-submit your registration.');
+        persistDraftLocally(5);
+        setError('Your sign-in session is not ready or expired. Please sign in again and re-submit your registration. Your details are saved on this device.');
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
@@ -505,30 +521,43 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         return;
       }
 
-      // Ensure Firebase ID token claims reflect email_verified: true before Firestore rules evaluate it
-      try {
-        const tokenRes = await activeUser.getIdTokenResult();
-        if (tokenRes.claims.email_verified !== true) {
-          await activeUser.getIdToken(true);
-        }
-      } catch {
+      const cleanEmail = (activeUser.email || '').trim().toLowerCase().slice(0, 160);
+      if (cleanEmail.length < 3) {
+        persistDraftLocally(5);
+        setError(
+          'A valid verified email address is required on your Firebase Authentication account before creating your client profile.',
+        );
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      // Ensure Firebase ID token claims reflect email_verified: true before Firestore rules evaluate them
+      failedOperation = 'refresh Firebase Authentication token';
+      let tokenRes = await activeUser.getIdTokenResult();
+      if (tokenRes.claims.email_verified !== true) {
         await activeUser.getIdToken(true);
+        tokenRes = await activeUser.getIdTokenResult();
+      }
+      if (tokenRes.claims.email_verified !== true) {
+        persistDraftLocally(5);
+        setError(
+          'Your email verification token has not propagated yet. Please wait a few seconds, refresh the page, and click Confirm & Create Workplace again. Your details are safely saved on this device.',
+        );
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
       }
 
       const userRef = doc(db, 'users', activeUser.uid);
       const privateRef = doc(db, 'users', activeUser.uid, 'private', 'profile');
 
-      // Check whether users/{uid} exists (handles recovery of Auth-only accounts without duplicating profiles)
-      let userDocExists = Boolean(profile?.uid);
-      let existingUserData: Record<string, unknown> | null = profile ? (profile as unknown as Record<string, unknown>) : null;
-      try {
-        const userSnap = await getDoc(userRef);
-        userDocExists = userSnap.exists();
-        existingUserData = userSnap.exists() ? (userSnap.data() as Record<string, unknown>) : null;
-      } catch (readErr) {
-        if (!profile?.uid) {
-          throw readErr;
-        }
+      // Check whether users/{uid} exists (safe retry without creating duplicate profiles)
+      failedOperation = `read client profile (users/${activeUser.uid})`;
+      const userSnap = await getDoc(userRef);
+      const userDocExists = userSnap.exists();
+      const existingUserData = userSnap.exists() ? (userSnap.data() as Record<string, unknown>) : null;
+
+      if (userDocExists && existingUserData?.uid && existingUserData.uid !== activeUser.uid) {
+        throw new Error(`Client profile UID mismatch at users/${activeUser.uid}.`);
       }
 
       const effectiveRegRef =
@@ -544,40 +573,45 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         nowIso;
       const effectiveHistory = appendHistoryEntry(
         Array.isArray(existingUserData?.registrationHistory)
-          ? (existingUserData.registrationHistory as typeof history)
+          ? (existingUserData.registrationHistory as NonNullable<typeof profile>['registrationHistory'])
           : profile?.registrationHistory,
         {
           stage: 'pending_admin_review',
           title: 'Registration Submitted',
           detail: `Registration ${effectiveRegRef} submitted for verification and administrator review.`,
-          actorEmail: activeUser.email || '',
+          actorEmail: cleanEmail,
           timestampIso: nowIso,
         },
       );
 
-      // Check whether usernames/{cleanHandle} is already owned by this user
+      // Verify target username ownership & only delete previous username if it ACTUALLY exists and is owned by this user
       const oldHandle = normalizeUsername(
         (typeof existingUserData?.handle === 'string' ? existingUserData.handle : profile?.handle) || '',
       );
       let usernameAlreadyOwnedBySelf = false;
       if (cleanHandle) {
-        try {
-          const existingHandleSnap = await getDoc(doc(db, 'usernames', cleanHandle));
-          if (existingHandleSnap.exists()) {
-            const ownerUid = existingHandleSnap.data()?.uid;
-            if (ownerUid === activeUser.uid) {
-              usernameAlreadyOwnedBySelf = true;
-            } else {
-              setStep(3);
-              setUsernameStatus('taken');
-              setError(`Username "@${cleanHandle}" is already taken. Please choose another.`);
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-              return;
-            }
+        failedOperation = `check username availability (usernames/${cleanHandle})`;
+        const existingHandleSnap = await getDoc(doc(db, 'usernames', cleanHandle));
+        if (existingHandleSnap.exists()) {
+          const ownerUid = existingHandleSnap.data()?.uid;
+          if (ownerUid === activeUser.uid) {
+            usernameAlreadyOwnedBySelf = true;
+          } else {
+            persistDraftLocally(3);
+            setStep(3);
+            setUsernameStatus('taken');
+            setError(`Username "@${cleanHandle}" is already taken. Please choose another.`);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            return;
           }
-        } catch {
-          // Continue and let batch/rules enforce uniqueness
         }
+      }
+
+      let shouldDeleteOldHandle = false;
+      if (oldHandle && oldHandle !== cleanHandle) {
+        failedOperation = `check previous username reservation (usernames/${oldHandle})`;
+        const oldHandleSnap = await getDoc(doc(db, 'usernames', oldHandle));
+        shouldDeleteOldHandle = oldHandleSnap.exists() && oldHandleSnap.data()?.uid === activeUser.uid;
       }
 
       const coreUserFields: Record<string, unknown> = {
@@ -614,10 +648,12 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         updatedAt: serverTimestamp(),
       };
 
+      const isAlreadyApproved = existingUserData?.approvalStatus === 'approved';
       const userPayload: Record<string, unknown> = {
         ...coreUserFields,
-        // Always keep approvalStatus strictly pending on new client submission (never auto-approve)
-        approvalStatus: 'pending',
+        // Strictly preserve pending status for new/pending clients; never allow client self-approval,
+        // and never demote an already-approved account completing profile fields.
+        ...(!isAlreadyApproved ? { approvalStatus: 'pending' } : {}),
         registrationReference: effectiveRegRef,
         registrationSubmittedAt: effectiveSubmittedAt,
         emailVerifiedAt: effectiveEmailVerifiedAt,
@@ -625,9 +661,9 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         registrationHistory: effectiveHistory,
       };
 
-      const baseCreateFields: Record<string, unknown> = {
+      const createPayload: Record<string, unknown> = {
         uid: activeUser.uid,
-        email: (activeUser.email || '').trim().toLowerCase().slice(0, 160),
+        email: cleanEmail,
         role: 'client',
         status: 'active',
         tier: 'starter',
@@ -639,11 +675,6 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         lastWatchDate: todayDateKey(),
         ...coreUserFields,
         approvalStatus: 'pending',
-        createdAt: serverTimestamp(),
-      };
-
-      const createPayload: Record<string, unknown> = {
-        ...baseCreateFields,
         registrationMethod: activeUser.providerData.some((p) => p.providerId === 'google.com')
           ? 'google'
           : activeUser.providerData.some((p) => p.providerId === 'password')
@@ -654,11 +685,12 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         emailVerifiedAt: effectiveEmailVerifiedAt,
         ...(cleanRefCode ? { referralCodeUsed: cleanRefCode } : {}),
         registrationHistory: effectiveHistory,
+        createdAt: serverTimestamp(),
       };
 
       const privatePayload: Record<string, unknown> = {
         uid: activeUser.uid,
-        email: (activeUser.email || '').slice(0, 160),
+        email: cleanEmail,
         phone: fullPhone,
         altPhone: altPhone.trim().slice(0, 30),
         postalAddress: postalAddress.trim().slice(0, 160),
@@ -671,12 +703,12 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         updatedAt: serverTimestamp(),
       };
 
-      // Primary path: atomic batch across users/{uid}, private/profile, and usernames/{handle}
+      // Atomic transaction batch: client profile, private PII profile, username reservation, and immutable policy acceptances
       const batch = writeBatch(db);
-      if (oldHandle && oldHandle !== cleanHandle) {
+      if (shouldDeleteOldHandle) {
         batch.delete(doc(db, 'usernames', oldHandle));
       }
-      if (cleanHandle && cleanHandle !== oldHandle && !usernameAlreadyOwnedBySelf) {
+      if (cleanHandle && !usernameAlreadyOwnedBySelf) {
         batch.set(doc(db, 'usernames', cleanHandle), {
           username: cleanHandle,
           uid: activeUser.uid,
@@ -690,118 +722,95 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       }
       batch.set(privateRef, privatePayload, { merge: true });
 
+      failedOperation = 'prepare policy acceptance records (policyAcceptances)';
+      await queueMissingPolicyAcceptances(batch, {
+        userId: activeUser.uid,
+        clientName: displayName.trim(),
+        policies: REGISTRATION_REQUIRED_POLICIES,
+        event: 'registration',
+      });
+
+      failedOperation = `save registration batch (users/${activeUser.uid}, private/profile, usernames/${cleanHandle}, policyAcceptances)`;
+      await batch.commit();
+
+      // Verify persisted server records match the authenticated UID before marking registration complete
+      failedOperation = `verify saved client profile (users/${activeUser.uid})`;
+      let verifiedUserSnap;
       try {
-        await batch.commit();
-      } catch (primaryErr) {
-        const code = (primaryErr as { code?: string })?.code || '';
-        const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
-        const isPermError =
-          code === 'permission-denied' || msg.includes('Missing or insufficient permissions');
-        if (!isPermError) {
-          throw primaryErr;
-        }
+        verifiedUserSnap = await getDocFromServer(userRef);
+      } catch {
+        verifiedUserSnap = await getDoc(userRef);
+      }
+      if (!verifiedUserSnap.exists()) {
+        throw new Error(`Saved client profile not found at users/${activeUser.uid}.`);
+      }
+      const verifiedUserData = verifiedUserSnap.data();
+      if (verifiedUserData.uid !== activeUser.uid || verifiedUserData.onboardingComplete !== true) {
+        throw new Error(`Saved client profile verification failed for users/${activeUser.uid}.`);
+      }
 
-        // Isolate whether a sub-write (usernames or private/profile) caused the denial,
-        // while STRICTLY preserving approvalStatus: 'pending' on users/{uid}.
+      failedOperation = `verify saved private profile (users/${activeUser.uid}/private/profile)`;
+      let verifiedPrivateSnap;
+      try {
+        verifiedPrivateSnap = await getDocFromServer(privateRef);
+      } catch {
+        verifiedPrivateSnap = await getDoc(privateRef);
+      }
+      if (!verifiedPrivateSnap.exists() || verifiedPrivateSnap.data().uid !== activeUser.uid) {
+        throw new Error(`Saved private profile verification failed at users/${activeUser.uid}/private/profile.`);
+      }
+
+      failedOperation = 'verify saved policy acceptance records (policyAcceptances)';
+      for (const policy of REGISTRATION_REQUIRED_POLICIES) {
+        const docId = buildAcceptanceDocId(activeUser.uid, policy.id, policy.version);
+        const polRef = doc(db, 'policyAcceptances', docId);
+        let polSnap;
         try {
-          const userOnlyBatch = writeBatch(db);
-          if (userDocExists) {
-            userOnlyBatch.update(userRef, userPayload);
-          } else {
-            userOnlyBatch.set(userRef, createPayload);
-          }
-          await userOnlyBatch.commit();
-        } catch (userOnlyErr) {
-          const uCode = (userOnlyErr as { code?: string })?.code || '';
-          const uMsg = userOnlyErr instanceof Error ? userOnlyErr.message : String(userOnlyErr);
-          const isUserPermError =
-            uCode === 'permission-denied' || uMsg.includes('Missing or insufficient permissions');
-          if (!isUserPermError) {
-            throw userOnlyErr;
-          }
-
-          // Safe fallback for older deployed Firestore rules that omit newer optional metadata fields:
-          // - On update: only run when server doc ALREADY has role === 'client' and approvalStatus === 'pending'
-          //   so omitting unchanged approvalStatus never turns a new client into a legacy approved account.
-          // - On create: keep approvalStatus: 'pending' and drop only optional metadata fields.
-          const existingAlreadyPendingClient =
-            userDocExists &&
-            existingUserData?.role === 'client' &&
-            existingUserData?.approvalStatus === 'pending';
-
-          if (existingAlreadyPendingClient) {
-            const legacyUpdateBatch = writeBatch(db);
-            legacyUpdateBatch.update(userRef, coreUserFields);
-            await legacyUpdateBatch.commit();
-            console.warn(
-              'Client registration completed using core fields; deploy latest firestore.rules to enable registration history and reference metadata.',
-            );
-          } else if (!userDocExists) {
-            const legacyCreateBatch = writeBatch(db);
-            legacyCreateBatch.set(userRef, baseCreateFields);
-            await legacyCreateBatch.commit();
-            console.warn(
-              'Client profile created using core fields; deploy latest firestore.rules to enable registration history and reference metadata.',
-            );
-          } else {
-            throw userOnlyErr;
-          }
+          polSnap = await getDocFromServer(polRef);
+        } catch {
+          polSnap = await getDoc(polRef);
         }
-
-        // Non-blocking best-effort saves for private profile & username reservation
-        try {
-          const privBatch = writeBatch(db);
-          privBatch.set(privateRef, privatePayload, { merge: true });
-          await privBatch.commit();
-        } catch (privErr) {
-          console.warn('Private profile save deferred:', privErr);
-        }
-        if (cleanHandle && cleanHandle !== oldHandle && !usernameAlreadyOwnedBySelf) {
-          try {
-            const handleBatch = writeBatch(db);
-            handleBatch.set(doc(db, 'usernames', cleanHandle), {
-              username: cleanHandle,
-              uid: activeUser.uid,
-              createdAt: serverTimestamp(),
-            });
-            await handleBatch.commit();
-          } catch (handleErr) {
-            console.warn('Username reservation save deferred:', handleErr);
-          }
+        if (!polSnap.exists() || polSnap.data().userId !== activeUser.uid) {
+          throw new Error(`Policy acceptance verification failed at policyAcceptances/${docId}.`);
         }
       }
 
+      // Secondary non-blocking workflow alerts (must never roll back a verified registration)
       if (cleanRefCode) {
         void recordReferralAttributionOnce({
-          referredUid: firebaseUser.uid,
+          referredUid: activeUser.uid,
           referredName: displayName.trim(),
-          referredEmail: firebaseUser.email || '',
+          referredEmail: cleanEmail,
           rawCode: cleanRefCode,
         }).catch(() => undefined);
       }
-      void advanceReferralProfileCompleted(firebaseUser.uid).catch(() => undefined);
+      void advanceReferralProfileCompleted(activeUser.uid).catch(() => undefined);
       void emitAdminRegistrationAlert({
-        uid: firebaseUser.uid,
+        uid: activeUser.uid,
         event: 'submitted',
         clientName: displayName.trim(),
-        clientEmail: firebaseUser.email || '',
-        reference: regRef,
+        clientEmail: cleanEmail,
+        reference: effectiveRegRef,
       });
+
+      // Refresh authenticated session & context profile before redirecting
+      failedOperation = 'refresh account session';
+      await refreshAccount();
+      await refreshPrivateProfile();
 
       if (draftKey) {
         try {
           window.localStorage.removeItem(draftKey);
           window.localStorage.removeItem('taskpaycom_pending_ref');
         } catch {
-          // Ignore
+          // Ignore storage cleanup issues
         }
       }
       try {
-        window.sessionStorage.setItem(`tp_reg_success_${firebaseUser.uid}`, '1');
+        window.sessionStorage.setItem(`tp_reg_success_${activeUser.uid}`, '1');
       } catch {
-        // Ignore
+        // Ignore session storage issues
       }
-      await refreshPrivateProfile();
       setSubmitted(true);
       onComplete('Registration submitted successfully!');
     } catch (err) {
@@ -811,27 +820,25 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       console.error('Registration submission error:', {
         uid: firebaseUser.uid,
         email: firebaseUser.email,
-        path: `users/${firebaseUser.uid}`,
+        failedOperation,
         code,
         error: msg,
       });
       if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
         setError(
-          'Your registration details are safely saved on this device, but Cloud Firestore rejected updating your client profile (users/' +
-            firebaseUser.uid +
-            '). The deployed security rules on the configured Firestore database are out of date compared to the app and must be deployed by the Firebase project owner before registration can complete.',
+          `Registration failed during "${failedOperation}" with permission-denied (${msg}). Your details are safely saved on this device—ensure the latest Firestore security rules are deployed and try again.`,
         );
       } else if (code === 'unavailable' || msg.toLowerCase().includes('network') || msg.toLowerCase().includes('offline')) {
         setError(
-          'Unable to reach Cloud Firestore right now due to a network or connection issue. Your draft is saved locally—please check your connection and click Confirm & Create Workplace again.',
+          `Registration could not finish during "${failedOperation}" due to a network or connection issue (${msg}). Your draft is saved locally—please check your connection and click Confirm & Create Workplace again.`,
         );
       } else if (code === 'already-exists') {
         setError(
-          'A conflicting registration record already exists. Please refresh the page to load your current status or contact support.',
+          `Registration conflicted during "${failedOperation}" (${msg}). Please refresh the page to load your current status or contact support.`,
         );
       } else {
         setError(
-          `Unable to finish submitting your registration (${msg || 'unexpected error'}). Your draft is saved locally—please try again or contact support.`,
+          `Registration failed during "${failedOperation}": ${msg || 'unexpected error'}. Your entered details are safely saved on this device.`,
         );
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -853,16 +860,16 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
             <div className="w-14 h-14 rounded-2xl bg-[#00D98B]/15 border border-[#00D98B]/30 text-[#00D98B] flex items-center justify-center mx-auto">
               <CheckCircle2 className="w-7 h-7" />
             </div>
-            <h1 className="tp-page-title text-[#F8FAFC]">Your client profile is complete</h1>
+            <h1 className="tp-page-title text-[#F8FAFC]">Registration Complete</h1>
             <p className="text-sm text-[#94A3B8] leading-relaxed">
-              Welcome to TASKPAYCOM, <span className="text-[#F8FAFC] font-medium">{preferredName || displayName}</span>. Your account (<span className="text-[#00D98B] font-medium">@{normalizeUsername(handle)}</span>) is verified and ready. You can add or update your payout banking details anytime inside Profile &amp; Security.
+              Thank you, <span className="text-[#F8FAFC] font-medium">{preferredName || displayName}</span>. Your profile (<span className="text-[#00D98B] font-medium">@{normalizeUsername(handle)}</span>) and policy acceptances have been saved and verified. Taking you to your TASKPAY.COM account now.
             </p>
             <button
               type="button"
-              onClick={() => onComplete('Client profile completed. Welcome to TASKPAYCOM!')}
+              onClick={() => onComplete('Registration completed successfully.')}
               className="cta-emerald-glow w-full inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-[#00D98B] hover:bg-[#0BE897] text-[#050A12] text-sm font-semibold cursor-pointer"
             >
-              Enter Client Workplace
+              Continue to TASKPAY.COM
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>

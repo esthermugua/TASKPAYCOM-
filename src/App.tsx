@@ -806,6 +806,11 @@ function AppInner() {
         <OnboardingFlow
           onComplete={(msg) => {
             setShowRegSuccess(true);
+            setGatedView('status');
+            setClientTab('dashboard');
+            if (pathname !== '/client') {
+              navigate('/client', true);
+            }
             showToast('success', msg);
           }}
         />
@@ -857,6 +862,18 @@ function AppInner() {
         />
         <Toast toast={toast} onDismiss={() => setToast(null)} />
       </>
+    );
+  }
+
+  if (role === 'client' && regState && !regState.isLegacy && !membershipLoaded) {
+    return (
+      <div className="min-h-screen bg-[#050A12] text-[#F8FAFC] flex flex-col items-center justify-center gap-4 relative overflow-hidden">
+        <AmbientBackdrop />
+        <div className="relative z-10 flex flex-col items-center gap-4">
+          <BrandMark />
+          <p className="text-xs font-medium text-[#94A3B8]">Loading your TASKPAY.COM account status...</p>
+        </div>
+      </div>
     );
   }
 
