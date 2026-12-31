@@ -18,11 +18,14 @@ import {
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { BRAND } from '../../config/brand';
+import { authedFetch } from '../../lib/apiAuth';
 import {
+  ACCOUNT_LIFECYCLE_LABELS,
   CORRECTABLE_FIELDS,
   computeRegistrationState,
   getRegistrationReference,
   getResendCooldownState,
+  purgeStaleRegistrationStorage,
   recordEmailVerifiedTimestamp,
   recordResendAttempt,
   resubmitClientCorrections,
@@ -156,6 +159,13 @@ export function RegistrationStatusView({
     membershipSettings,
   });
 
+  useEffect(() => {
+    if (standalone && uid && computed.workplaceGranted && computed.lifecycleStatus === 'ACTIVE' && onEnterWorkplace) {
+      purgeStaleRegistrationStorage(uid);
+      onEnterWorkplace();
+    }
+  }, [standalone, uid, computed.workplaceGranted, computed.lifecycleStatus, onEnterWorkplace]);
+
   const handleRefresh = async () => {
     setRefreshing(true);
     setError(null);
@@ -165,6 +175,31 @@ export function RegistrationStatusView({
       await refreshPrivateProfile();
       if (firebaseUser?.emailVerified && uid && !liveProfile?.emailVerifiedAt) {
         await recordEmailVerifiedTimestamp(uid);
+      }
+      // Verify server-side eligibility using Firebase ID token
+      try {
+        const res = await authedFetch('/api/registration/access-check', {
+          method: 'POST',
+          body: JSON.stringify({
+            onboardingComplete: Boolean(liveProfile?.onboardingComplete),
+            approvalStatus: liveProfile?.approvalStatus,
+            accountStatus: liveProfile?.status,
+            activationRequired: membershipSettings.activationRequired,
+            activationSatisfied: computed.conditions.find((c) => c.key === 'activation_satisfied')?.passed ?? false,
+          }),
+        });
+        if (res.ok) {
+          const check = (await res.json()) as { allowed?: boolean; lifecycleStatus?: string };
+          setNotice(
+            check.allowed
+              ? 'Status verified: your account is ACTIVE and ready for the Client Workplace.'
+              : `Status synchronized with Firebase Authentication and Cloud Firestore (${check.lifecycleStatus || computed.lifecycleStatus}).`,
+          );
+          onToast?.('success', 'Status refreshed.');
+          return;
+        }
+      } catch {
+        // Offline or server check unavailable — fall back to Firestore sync message
       }
       setNotice('Status synchronized with Firebase Authentication and Cloud Firestore.');
       onToast?.('success', 'Status refreshed.');
@@ -249,6 +284,9 @@ export function RegistrationStatusView({
         <div className="flex flex-wrap items-center gap-2.5">
           <span className={`px-3 py-1.5 text-xs font-bold rounded-lg border ${computed.badgeTone}`}>
             {computed.label}
+          </span>
+          <span className="px-2.5 py-1.5 text-[11px] font-mono font-semibold rounded-lg border border-white/10 bg-white/[0.04] text-[#CBD5E1]">
+            {ACCOUNT_LIFECYCLE_LABELS[computed.lifecycleStatus]}
           </span>
           <button
             type="button"

@@ -359,6 +359,19 @@ export function registerMembershipAndReferralRoutes(app: Express) {
       notRejected: body.approvalStatus !== 'rejected',
     };
     const allowed = Object.values(checks).every(Boolean);
+    const lifecycleStatus = !checks.notSuspended
+      ? 'SUSPENDED'
+      : !checks.notRejected
+        ? 'REJECTED'
+        : !checks.emailVerified
+          ? 'PENDING_EMAIL_VERIFICATION'
+          : body.approvalStatus === 'changes_requested'
+            ? 'CORRECTION_REQUIRED'
+            : !checks.registrationComplete || !checks.adminApproved
+              ? 'PENDING_ADMIN_APPROVAL'
+              : !checks.activationSatisfied
+                ? 'APPROVED'
+                : 'ACTIVE';
     const statuses = {
       accountCreated: checks.accountExists,
       emailVerified: checks.emailVerified,
@@ -402,7 +415,8 @@ export function registerMembershipAndReferralRoutes(app: Express) {
                     : 'blocked_activation',
     };
     res.json({
-      allowed,
+      allowed: allowed && lifecycleStatus === 'ACTIVE',
+      lifecycleStatus,
       uid: caller.uid,
       email: caller.email,
       checks,

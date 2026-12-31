@@ -18,6 +18,7 @@ import {
 import {
   doc,
   getDoc,
+  getDocFromServer,
   onSnapshot,
   serverTimestamp,
   setDoc,
@@ -477,6 +478,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      try {
+        const wasVerified = user.emailVerified;
+        await user.reload();
+        if (!wasVerified && user.emailVerified) {
+          await user.getIdToken(true);
+        }
+      } catch {
+        // Offline or transient reload error — continue with cached auth state
+      }
+
       setFirebaseUser(user);
       if (!user.emailVerified) {
         setProfile(null);
@@ -503,11 +514,56 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       const userRef = doc(db, 'users', user.uid);
+      let latestKnownProfile: UserProfile | null = null;
+      try {
+        const serverSnap = await getDocFromServer(userRef);
+        if (serverSnap.exists()) {
+          const data = serverSnap.data() as UserProfile;
+          if (data.uid === user.uid) {
+            latestKnownProfile = data;
+            setProfile(data);
+            setAuthError(null);
+          } else {
+            setAuthError(`Account profile UID mismatch at users/${user.uid}.`);
+          }
+        }
+      } catch {
+        try {
+          const fallbackSnap = await getDoc(userRef);
+          if (fallbackSnap.exists()) {
+            const data = fallbackSnap.data() as UserProfile;
+            if (data.uid === user.uid) {
+              latestKnownProfile = data;
+              setProfile(data);
+            }
+          }
+        } catch {
+          // Let onSnapshot attempt live delivery
+        }
+      }
+
       profileUnsub = onSnapshot(
         userRef,
         (docSnap) => {
           if (docSnap.exists()) {
-            setProfile(docSnap.data() as UserProfile);
+            const data = docSnap.data() as UserProfile;
+            if (data.uid !== user.uid) {
+              setAuthError(`Account profile UID mismatch at users/${user.uid}.`);
+              setAuthReady(true);
+              return;
+            }
+            // Prevent a stale offline cache snapshot from regressing a server-confirmed
+            // completed or approved client back into onboarding Step 5.
+            const wouldRegress =
+              docSnap.metadata.fromCache &&
+              latestKnownProfile !== null &&
+              ((latestKnownProfile.onboardingComplete && !data.onboardingComplete) ||
+                (latestKnownProfile.approvalStatus === 'approved' && data.approvalStatus !== 'approved'));
+            if (!wouldRegress) {
+              latestKnownProfile = data;
+              setProfile(data);
+              setAuthError(null);
+            }
           }
           setAuthReady(true);
         },
@@ -807,10 +863,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setFirebaseUser(refreshed);
       if (refreshed.emailVerified) {
         await syncUserAccount(refreshed);
-        const snap = await getDoc(doc(db, 'users', refreshed.uid));
+        const userRef = doc(db, 'users', refreshed.uid);
+        const snap = await getDocFromServer(userRef).catch(() => getDoc(userRef));
         if (snap.exists()) {
-          setProfile(snap.data() as UserProfile);
-          setAuthError(null);
+          const data = snap.data() as UserProfile;
+          if (data.uid === refreshed.uid) {
+            setProfile(data);
+            setAuthError(null);
+          } else {
+            setAuthError(`Account profile UID mismatch at users/${refreshed.uid}.`);
+          }
         }
         await loadPrivateProfile(refreshed.uid);
       }

@@ -15,6 +15,7 @@ import { normalizeUsername } from '../config/locations';
 import type { UserPrivateProfile, UserProfile } from '../types';
 import type { ClientMembershipRecord, MembershipSettings } from '../types/membershipReferral';
 import type {
+  AccountLifecycleStatus,
   ActivationRequirementState,
   ComputedRegistrationState,
   CorrectableFieldSpec,
@@ -24,6 +25,62 @@ import type {
   RegistrationTrackerStep,
   WorkplaceAccessCondition,
 } from '../types/registration';
+
+export const WORKPLACE_ACTIVATION_WELCOME_TITLE = 'Welcome to TASKPAY.COM!';
+export const WORKPLACE_ACTIVATION_WELCOME_BODY =
+  'Your client account has been successfully verified and approved. Your workplace is now active. You can now access your client dashboard and available services.';
+
+export const ACCOUNT_LIFECYCLE_LABELS: Record<AccountLifecycleStatus, string> = {
+  PENDING_EMAIL_VERIFICATION: 'Pending Email Verification',
+  PENDING_ADMIN_APPROVAL: 'Pending Admin Approval',
+  APPROVED: 'Approved (Activation Pending)',
+  ACTIVE: 'Active',
+  REJECTED: 'Rejected',
+  SUSPENDED: 'Suspended',
+  CORRECTION_REQUIRED: 'Correction Required',
+};
+
+/**
+ * Single authoritative account lifecycle state evaluator.
+ * An account becomes ACTIVE ONLY when all required conditions are satisfied:
+ * account exists, registration complete, email verified, administrator approved,
+ * activation satisfied, not suspended/disabled, and not rejected.
+ * Never confuses APPROVED (approved while activation is still outstanding) with ACTIVE.
+ */
+export function computeAccountLifecycleStatus(params: {
+  accountExists: boolean;
+  emailVerified: boolean;
+  registrationComplete: boolean;
+  adminApproved: boolean;
+  activationSatisfied: boolean;
+  notSuspended: boolean;
+  notRejected: boolean;
+  approvalStatus?: string;
+}): AccountLifecycleStatus {
+  if (!params.notSuspended) return 'SUSPENDED';
+  if (!params.notRejected || params.approvalStatus === 'rejected') return 'REJECTED';
+  if (!params.emailVerified) return 'PENDING_EMAIL_VERIFICATION';
+  if (params.approvalStatus === 'changes_requested') return 'CORRECTION_REQUIRED';
+  if (!params.accountExists || !params.registrationComplete) return 'PENDING_ADMIN_APPROVAL';
+  if (!params.adminApproved) return 'PENDING_ADMIN_APPROVAL';
+  if (!params.activationSatisfied) return 'APPROVED';
+  return 'ACTIVE';
+}
+
+export function purgeStaleRegistrationStorage(uid: string): void {
+  if (!uid || typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(`taskpaycom_reg_draft_${uid}`);
+    window.localStorage.removeItem('taskpaycom_pending_ref');
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    window.sessionStorage.removeItem(`tp_reg_success_${uid}`);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export const CORRECTABLE_FIELDS: CorrectableFieldSpec[] = [
   { key: 'displayName', label: 'Full Legal Name', target: 'public', inputType: 'text', section: 'Personal', required: true },
@@ -210,7 +267,9 @@ export function computeRegistrationState(params: {
   }
 
   const isLegacy = isLegacyApprovedClient(profile);
-  const emailVerified = Boolean(firebaseEmailVerified || profile?.emailVerified === true);
+  // Strictly honor live Firebase Auth verification state when known; fall back to profile flag
+  // only when the profile record itself is verified and not contradicted by a false Auth state.
+  const emailVerified = Boolean(firebaseEmailVerified || (profile?.role !== 'client' && profile?.emailVerified === true));
   const accountExists = Boolean(profile?.uid);
   const registrationComplete = Boolean(profile?.onboardingComplete);
   const notSuspended = Boolean(profile && profile.status !== 'suspended' && profile.status !== 'disabled');
@@ -461,15 +520,27 @@ export function computeRegistrationState(params: {
                   ? 'blocked_review'
                   : 'blocked_activation';
 
+  const lifecycleStatus = computeAccountLifecycleStatus({
+    accountExists,
+    emailVerified,
+    registrationComplete,
+    adminApproved,
+    activationSatisfied: effectiveActivationOk,
+    notSuspended,
+    notRejected,
+    approvalStatus: profile?.approvalStatus,
+  });
+
   return {
     status,
+    lifecycleStatus,
     label: meta.label,
     description: meta.description,
     badgeTone: meta.badgeTone,
     isLegacy,
     activationState,
     activationFeeLabel: activationRequired ? feeLabel : 'Not Required (OFF)',
-    workplaceGranted,
+    workplaceGranted: workplaceGranted && lifecycleStatus === 'ACTIVE',
     statuses: {
       accountCreated: accountExists,
       emailVerified,
@@ -650,13 +721,36 @@ export async function approveClientRegistration(params: {
     params.client.registrationSubmittedAt || undefined,
   );
   const needsActivation = memSettings.activationRequired && !eff.hasAccess;
+  const emailVerified = Boolean(params.client.emailVerified);
+  const registrationComplete = Boolean(params.client.onboardingComplete);
+  const lifecycleStatus: AccountLifecycleStatus = computeAccountLifecycleStatus({
+    accountExists: true,
+    emailVerified,
+    registrationComplete,
+    adminApproved: true,
+    activationSatisfied: !needsActivation,
+    notSuspended: true,
+    notRejected: true,
+    approvalStatus: 'approved',
+  });
+  const canGrantWorkplace = lifecycleStatus === 'ACTIVE';
 
   const history = appendHistoryEntry(params.client.registrationHistory, {
-    stage: needsActivation ? 'approved_awaiting_activation' : 'activated',
+    stage: canGrantWorkplace
+      ? 'activated'
+      : needsActivation
+        ? 'approved_awaiting_activation'
+        : !emailVerified
+          ? 'pending_email_verification'
+          : 'submitted',
     title: 'Registration Approved',
-    detail: needsActivation
-      ? `Approved by ${params.actor.email}. Awaiting ${memSettings.currency} ${memSettings.monthlyFee} monthly activation payment.`
-      : `Approved by ${params.actor.email}. Full Client Workplace access granted.`,
+    detail: canGrantWorkplace
+      ? `Approved by ${params.actor.email}. All activation requirements met; Client Workplace access granted.`
+      : !emailVerified
+        ? `Approved by ${params.actor.email}. Awaiting client email verification before activating Workplace access.`
+        : !registrationComplete
+          ? `Approved by ${params.actor.email}. Awaiting completed registration submission before activating Workplace access.`
+          : `Approved by ${params.actor.email}. Awaiting ${memSettings.currency} ${memSettings.monthlyFee} monthly activation payment.`,
     actorEmail: params.actor.email,
     timestampIso: nowIso,
   });
@@ -665,13 +759,14 @@ export async function approveClientRegistration(params: {
   batch.update(doc(db, 'users', params.client.uid), {
     approvalStatus: 'approved',
     status: 'active',
+    accountLifecycleStatus: lifecycleStatus,
     approvedAt: nowIso,
     approvedBy: params.actor.email.slice(0, 160),
     reviewNotes: (params.note || '').trim().slice(0, 500),
     statusReason: (params.note || 'Approved by administrator').trim().slice(0, 400),
     correctionRequest: null,
     registrationHistory: history,
-    ...(!needsActivation ? { workplaceAccessGrantedAt: nowIso } : {}),
+    ...(canGrantWorkplace ? { workplaceAccessGrantedAt: nowIso } : {}),
     updatedAt: serverTimestamp(),
   });
 
@@ -680,12 +775,16 @@ export async function approveClientRegistration(params: {
     id: notifId,
     userId: params.client.uid,
     targetRole: 'user',
-    title: needsActivation
-      ? 'Registration Approved – Activate Your Account'
-      : 'Registration Approved – Workplace Ready',
-    message: needsActivation
-      ? `Your TASKPAY.COM registration (${getRegistrationReference(params.client)}) is approved. Complete your monthly activation payment (${memSettings.currency} ${memSettings.monthlyFee}) to unlock your Client Workplace.`
-      : `Congratulations! Your TASKPAY.COM registration (${getRegistrationReference(params.client)}) is approved and your Client Workplace is now unlocked.`,
+    title: canGrantWorkplace
+      ? 'Welcome to TASKPAY.COM – Workplace Active'
+      : !emailVerified
+        ? 'Registration Approved – Verify Your Email'
+        : 'Registration Approved – Activate Your Account',
+    message: canGrantWorkplace
+      ? `Welcome to TASKPAY.COM! Your client account (${getRegistrationReference(params.client)}) has been successfully verified and approved. Your workplace is now active.`
+      : !emailVerified
+        ? `Your TASKPAY.COM registration (${getRegistrationReference(params.client)}) is approved. Please verify your email address to activate your Client Workplace.`
+        : `Your TASKPAY.COM registration (${getRegistrationReference(params.client)}) is approved. Complete your monthly activation payment (${memSettings.currency} ${memSettings.monthlyFee}) to unlock your Client Workplace.`,
     category: 'system',
     read: false,
     createdBy: params.actor.email.slice(0, 160),
@@ -698,9 +797,9 @@ export async function approveClientRegistration(params: {
     action: 'APPROVE_CLIENT_REGISTRATION',
     targetType: 'client_registration',
     targetId: params.client.uid,
-    summary: `Approved registration ${getRegistrationReference(params.client)} for ${params.client.displayName}. Activation required: ${needsActivation ? 'yes' : 'no'}.`,
+    summary: `Approved registration ${getRegistrationReference(params.client)} for ${params.client.displayName}. Lifecycle=${lifecycleStatus}. Activation required: ${needsActivation ? 'yes' : 'no'}.`,
     previousValue: `approval=${params.client.approvalStatus || 'pending'}, status=${params.client.status}`,
-    newValue: `approval=approved, status=active`,
+    newValue: `approval=approved, status=active, lifecycle=${lifecycleStatus}`,
     reason: (params.note || 'Verified and approved').trim().slice(0, 400),
     result: 'success',
     relatedRecordId: params.client.uid,
@@ -745,6 +844,7 @@ export async function rejectClientRegistration(params: {
   const batch = writeBatch(db);
   batch.update(doc(db, 'users', params.client.uid), {
     approvalStatus: 'rejected',
+    accountLifecycleStatus: 'REJECTED',
     rejectedAt: nowIso,
     rejectedBy: params.actor.email.slice(0, 160),
     rejectionReason: cleanReason.slice(0, 400),
@@ -823,6 +923,7 @@ export async function requestClientCorrections(params: {
   const batch = writeBatch(db);
   batch.update(doc(db, 'users', params.client.uid), {
     approvalStatus: 'changes_requested',
+    accountLifecycleStatus: 'CORRECTION_REQUIRED',
     correctionRequest: request,
     reviewNotes: cleanInstructions.slice(0, 500),
     statusReason: `Corrections requested for: ${labels}`.slice(0, 400),
@@ -881,6 +982,7 @@ export async function suspendClientRegistration(params: {
   const batch = writeBatch(db);
   batch.update(doc(db, 'users', params.client.uid), {
     status: 'suspended',
+    accountLifecycleStatus: 'SUSPENDED',
     suspendedAt: nowIso,
     suspendedBy: params.actor.email.slice(0, 160),
     suspensionReason: cleanReason.slice(0, 400),
@@ -990,6 +1092,7 @@ export async function resubmitClientCorrections(params: {
   batch.update(doc(db, 'users', params.client.uid), {
     ...publicPatch,
     approvalStatus: 'pending',
+    accountLifecycleStatus: 'PENDING_ADMIN_APPROVAL',
     resubmittedAt: nowIso,
     correctionRequest: {
       ...params.client.correctionRequest,

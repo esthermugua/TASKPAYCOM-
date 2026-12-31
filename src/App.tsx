@@ -34,6 +34,7 @@ import { AdminShell, type AdminTab } from './components/admin/AdminShell';
 import { AdminOverview } from './components/admin/AdminOverview';
 import { ClientManagement } from './components/admin/ClientManagement';
 import { ClientRegistrationManagement } from './components/admin/ClientRegistrationManagement';
+import { ClientActivationManagement } from './components/admin/ClientActivationManagement';
 import { MarketplaceControl } from './components/admin/MarketplaceControl';
 import { AcademicMarketplaceAdmin } from './components/admin/AcademicMarketplaceAdmin';
 import { VideoOperations } from './components/admin/VideoOperations';
@@ -48,13 +49,18 @@ import {
   computeEffectiveMembershipStatus,
 } from './lib/membership';
 import {
+  WORKPLACE_ACTIVATION_WELCOME_BODY,
+  WORKPLACE_ACTIVATION_WELCOME_TITLE,
   computeRegistrationState,
   emitAdminRegistrationAlert,
   getRegistrationReference,
   hasSeenWorkplaceWelcome,
   markWorkplaceWelcomeSeen,
+  purgeStaleRegistrationStorage,
   recordEmailVerifiedTimestamp,
 } from './lib/registration';
+import { authedFetch } from './lib/apiAuth';
+import { recordWorkplaceLinkOpened } from './lib/activationChecklist';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from './lib/firebase';
 import { CheckCircle2, CreditCard, LogOut } from 'lucide-react';
@@ -95,6 +101,11 @@ function AppInner() {
   const [search, setSearch] = useState<string>(() => window.location.search);
   const [clientTab, setClientTab] = useState<ClientTab>('dashboard');
   const [adminTab, setAdminTab] = useState<AdminTab>('overview');
+  const [activationClientUid, setActivationClientUid] = useState<string | null>(null);
+  const [workplaceLinkNotice, setWorkplaceLinkNotice] = useState<{
+    type: 'expired' | 'revoked' | 'wrong_account' | 'invalid' | 'support';
+    message: string;
+  } | null>(null);
   const [activeRestriction, setActiveRestriction] = useState<ClientRestrictionRecord | null>(null);
   const [clientMembership, setClientMembership] = useState<ClientMembershipRecord | null>(null);
   const [membershipSettings, setMembershipSettings] = useState<MembershipSettings>({
@@ -110,6 +121,7 @@ function AppInner() {
   } | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const wasSignedIn = useRef(false);
+  const verifiedWlinkRef = useRef<string>('');
 
   const navigate = useCallback((nextPath: string, replace = false) => {
     const hashIndex = nextPath.indexOf('#');
@@ -178,7 +190,29 @@ function AppInner() {
 
   useEffect(() => {
     if (!authReady) return;
+    const params = new URLSearchParams(search);
+    const hasWlink = Boolean(params.get('wlink') && params.get('wtok'));
+
+    if (!firebaseUser && pathname === '/client' && hasWlink) {
+      try {
+        window.sessionStorage.setItem('tp_return_to_workplace', `/client${search}`);
+      } catch {
+        // ignore storage errors
+      }
+      return;
+    }
+
     if (firebaseUser && profile && isLoginRoute) {
+      let returnTarget: string | null = null;
+      try {
+        const saved = window.sessionStorage.getItem('tp_return_to_workplace');
+        if (saved && saved.startsWith('/client?wlink=')) {
+          returnTarget = saved;
+          window.sessionStorage.removeItem('tp_return_to_workplace');
+        }
+      } catch {
+        // ignore
+      }
       const requestedPortalId = resolveAuthPortal(pathname, search);
       const requestedPortal = AUTH_PORTALS[requestedPortalId];
       if (!requestedPortal.allowedRoles.includes(role)) {
@@ -187,7 +221,7 @@ function AppInner() {
           `Access denied to ${requestedPortal.label}. Redirected to your authorized ${ROLE_LABELS[role]} Workplace.`,
         );
       }
-      navigate(ROLE_ROUTES[role], true);
+      navigate(returnTarget || ROLE_ROUTES[role], true);
     } else if (wasSignedIn.current && !firebaseUser) {
       setClientTab('dashboard');
       setAdminTab('overview');
@@ -197,6 +231,95 @@ function AppInner() {
     }
     wasSignedIn.current = !!firebaseUser;
   }, [authReady, firebaseUser, profile, role, pathname, search, isLoginRoute, navigate, showToast]);
+
+  // Verify direct client workplace access links strictly on the backend when opened by an authenticated user
+  useEffect(() => {
+    if (!authReady || !firebaseUser || pathname !== '/client') return;
+    const params = new URLSearchParams(search);
+    const linkId = params.get('wlink') || '';
+    const wexp = params.get('wexp') || '';
+    const wtok = params.get('wtok') || '';
+    if (!linkId || !wtok) return;
+
+    const key = `${firebaseUser.uid}:${linkId}:${wtok}`;
+    if (verifiedWlinkRef.current === key) return;
+    verifiedWlinkRef.current = key;
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await authedFetch('/api/activation/workplace-link/verify', {
+          method: 'POST',
+          body: JSON.stringify({ linkId, wexp, wtok }),
+        });
+        const data = (await res.json()) as {
+          valid?: boolean;
+          reason?: string;
+          error?: string;
+          adminSupportView?: boolean;
+          openCount?: number;
+        };
+        if (cancelled) return;
+
+        // Always strip opaque link params from the address bar after verification
+        window.history.replaceState({}, '', '/client');
+        setSearch('');
+
+        if (data.valid) {
+          void recordWorkplaceLinkOpened(linkId, Number(data.openCount || 0));
+          try {
+            window.sessionStorage.removeItem('tp_return_to_workplace');
+          } catch {
+            // ignore
+          }
+          if (data.adminSupportView) {
+            setWorkplaceLinkNotice({
+              type: 'support',
+              message: 'Opened via authorised administrator support link. Client identity and private credentials remain isolated.',
+            });
+          } else {
+            setWorkplaceLinkNotice(null);
+            showToast('success', 'Direct workplace link verified. Welcome to your TASKPAY.COM dashboard.');
+          }
+        } else if (data.reason === 'expired') {
+          setWorkplaceLinkNotice({
+            type: 'expired',
+            message: data.error || 'This workplace access link has expired. Request a fresh link from TASKPAY.COM Support.',
+          });
+        } else if (data.reason === 'revoked') {
+          setWorkplaceLinkNotice({
+            type: 'revoked',
+            message: data.error || 'This workplace access link has been revoked by administration.',
+          });
+        } else if (data.reason === 'wrong_account') {
+          setWorkplaceLinkNotice({
+            type: 'wrong_account',
+            message: data.error || 'This workplace link belongs to a different TASKPAY.COM account.',
+          });
+        } else if (data.reason === 'account_not_active') {
+          setGatedView('status');
+          setClientTab('registration_status');
+          showToast('error', data.error || 'Complete your outstanding activation requirement to enter your workplace.');
+        } else {
+          setWorkplaceLinkNotice({
+            type: 'invalid',
+            message: data.error || 'This workplace access link could not be verified.',
+          });
+        }
+      } catch {
+        if (!cancelled) {
+          setWorkplaceLinkNotice({
+            type: 'invalid',
+            message: 'Unable to verify this workplace access link right now. Please try again.',
+          });
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, firebaseUser, pathname, search, showToast]);
 
   const isUnauthorizedRolePath =
     (pathname === '/super-admin' && !isSuperAdmin) ||
@@ -309,6 +432,27 @@ function AppInner() {
       unsubSettings();
     };
   }, [authReady, firebaseUser, role, profile?.registrationSubmittedAt]);
+
+  // Compute authoritative lifecycle state early so hooks can auto-admit ACTIVE clients
+  const activeRegState =
+    firebaseUser && profile && role === 'client' && profile.uid === firebaseUser.uid
+      ? computeRegistrationState({
+          firebaseEmailVerified: Boolean(firebaseUser.emailVerified),
+          profile,
+          membership: clientMembership,
+          membershipSettings,
+        })
+      : null;
+
+  // Whenever the server confirms the client account is ACTIVE, purge stale browser drafts /
+  // session flags so refreshes, login redirects, and live approvals land directly on the dashboard.
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !activeRegState) return;
+    if (activeRegState.workplaceGranted && activeRegState.lifecycleStatus === 'ACTIVE') {
+      purgeStaleRegistrationStorage(firebaseUser.uid);
+      setShowRegSuccess(false);
+    }
+  }, [authReady, firebaseUser, activeRegState?.workplaceGranted, activeRegState?.lifecycleStatus]);
 
   // Persist emailVerifiedAt timestamp & notify admin review queue once verified
   useEffect(() => {
@@ -509,10 +653,31 @@ function AppInner() {
     );
   }
 
-  if (accountStatus === 'pending' || accountStatus === 'suspended' || accountStatus === 'disabled') {
+  if (accountStatus === 'suspended' || accountStatus === 'disabled') {
     return (
       <>
         <AccountStatusGate reason={accountStatus} />
+        <Toast toast={toast} onDismiss={() => setToast(null)} />
+      </>
+    );
+  }
+
+  if (accountStatus === 'pending') {
+    if (profile?.role === 'client' && (profile.approvalStatus === 'changes_requested' || profile.approvalStatus === 'rejected')) {
+      return (
+        <>
+          <RegistrationStatusView
+            standalone={true}
+            onContactSupport={() => navigate('/contact')}
+            onToast={showToast}
+          />
+          <Toast toast={toast} onDismiss={() => setToast(null)} />
+        </>
+      );
+    }
+    return (
+      <>
+        <AccountStatusGate reason="pending" />
         <Toast toast={toast} onDismiss={() => setToast(null)} />
       </>
     );
@@ -599,6 +764,16 @@ function AppInner() {
             <ClientRegistrationManagement
               onToast={showToast}
               onOpenActivationSettings={() => setAdminTab('membership_mgmt')}
+              onOpenActivationForClient={(uid) => {
+                setActivationClientUid(uid);
+                setAdminTab('activation_management');
+              }}
+            />
+          )}
+          {adminTab === 'activation_management' && (
+            <ClientActivationManagement
+              onToast={showToast}
+              initialClientUid={activationClientUid}
             />
           )}
           {adminTab === 'reviews' && (
@@ -800,6 +975,18 @@ function AppInner() {
     );
   }
 
+  if (role === 'client' && profile.uid !== firebaseUser.uid) {
+    return (
+      <div className="min-h-screen bg-[#050A12] text-[#F8FAFC] flex flex-col items-center justify-center gap-4 relative overflow-hidden">
+        <AmbientBackdrop />
+        <div className="relative z-10 flex flex-col items-center gap-4">
+          <BrandMark />
+          <p className="text-xs font-medium text-[#94A3B8]">Verifying client session identity...</p>
+        </div>
+      </div>
+    );
+  }
+
   if (!profile.onboardingComplete && role === 'client') {
     return (
       <>
@@ -819,7 +1006,7 @@ function AppInner() {
     );
   }
 
-  // Enforce the 7 mandatory Workplace Access conditions for non-legacy clients
+  // Enforce the authoritative lifecycle & 7 mandatory Workplace Access conditions
   const regState =
     role === 'client'
       ? computeRegistrationState({
@@ -830,31 +1017,29 @@ function AppInner() {
         })
       : null;
 
-  if (role === 'client' && showRegSuccess) {
+  const isFullyActiveClient = Boolean(
+    regState && regState.workplaceGranted && regState.lifecycleStatus === 'ACTIVE',
+  );
+
+  // Never trap an ACTIVE client on the registration submission confirmation page
+  if (role === 'client' && showRegSuccess && !isFullyActiveClient) {
     return (
       <>
         <RegistrationSuccessPage
           onViewStatus={() => {
-            try {
-              window.sessionStorage.removeItem(`tp_reg_success_${firebaseUser.uid}`);
-            } catch {
-              // ignore
-            }
+            purgeStaleRegistrationStorage(firebaseUser.uid);
             setShowRegSuccess(false);
             setGatedView('status');
             setClientTab('registration_status');
           }}
           onContactSupport={() => navigate('/contact')}
           onEnterWorkplace={
-            regState?.workplaceGranted
+            isFullyActiveClient
               ? () => {
-                  try {
-                    window.sessionStorage.removeItem(`tp_reg_success_${firebaseUser.uid}`);
-                  } catch {
-                    // ignore
-                  }
+                  purgeStaleRegistrationStorage(firebaseUser.uid);
                   setShowRegSuccess(false);
                   setClientTab('dashboard');
+                  if (pathname !== '/client') navigate('/client', true);
                 }
               : undefined
           }
@@ -949,7 +1134,7 @@ function AppInner() {
 
   const shouldShowWelcome =
     role === 'client' &&
-    Boolean(regState?.workplaceGranted) &&
+    isFullyActiveClient &&
     !dismissedWelcome &&
     !hasSeenWorkplaceWelcome(profile);
 
@@ -968,25 +1153,42 @@ function AppInner() {
               <div className="w-16 h-16 rounded-2xl bg-[#00D98B]/15 border border-[#00D98B]/30 text-[#00D98B] flex items-center justify-center mx-auto">
                 <CheckCircle2 className="w-8 h-8" />
               </div>
-              <div className="space-y-2">
-                <h2 className="tp-page-title text-[#F8FAFC]">Welcome to Your TASKPAY.COM Workplace!</h2>
-                <p className="text-sm text-[#94A3B8] leading-relaxed">
-                  {membershipSettings.activationRequired
-                    ? 'Your account has passed email verification, administrator approval, and activation requirements. Everything is ready for you.'
-                    : 'Your account has passed email verification and administrator approval. Everything is ready for you.'}
+              <div className="space-y-3">
+                <h2 className="tp-page-title text-[#F8FAFC]">{WORKPLACE_ACTIVATION_WELCOME_TITLE}</h2>
+                <p className="text-sm text-[#CBD5E1] leading-relaxed">
+                  {WORKPLACE_ACTIVATION_WELCOME_BODY}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => {
                   setDismissedWelcome(true);
+                  purgeStaleRegistrationStorage(firebaseUser.uid);
                   void markWorkplaceWelcomeSeen(firebaseUser.uid);
                 }}
                 className="cta-emerald-glow w-full inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-[#00D98B] hover:bg-[#0BE897] text-[#050A12] text-sm font-bold cursor-pointer"
               >
-                Enter My Workplace
+                Open My Client Dashboard
               </button>
             </div>
+          </div>
+        )}
+        {workplaceLinkNotice && (
+          <div
+            className={`mb-5 rounded-2xl px-4 py-3.5 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+              workplaceLinkNotice.type === 'support'
+                ? 'bg-[#38BDF8]/12 border-[#38BDF8]/35 text-[#BAE6FD]'
+                : 'bg-amber-500/12 border-amber-500/35 text-amber-100'
+            }`}
+          >
+            <p className="font-medium leading-relaxed">{workplaceLinkNotice.message}</p>
+            <button
+              type="button"
+              onClick={() => setWorkplaceLinkNotice(null)}
+              className="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[#F8FAFC] font-semibold shrink-0 cursor-pointer"
+            >
+              Dismiss
+            </button>
           </div>
         )}
         {activeRestriction && clientTab !== 'compliance' && (

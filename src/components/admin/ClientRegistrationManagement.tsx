@@ -43,10 +43,12 @@ import type {
   MembershipSettings,
 } from '../../types/membershipReferral';
 import type { ComputedRegistrationState } from '../../types/registration';
+import { WorkplaceLinkPanel } from './WorkplaceLinkPanel';
 
 interface ClientRegistrationManagementProps {
   onToast: (type: 'success' | 'error', text: string) => void;
   onOpenActivationSettings?: () => void;
+  onOpenActivationForClient?: (clientUid: string) => void;
 }
 
 type KpiFilter =
@@ -95,6 +97,7 @@ function fmtDateTime(input?: string | Date | null): string {
 export function ClientRegistrationManagement({
   onToast,
   onOpenActivationSettings,
+  onOpenActivationForClient,
 }: ClientRegistrationManagementProps) {
   const { firebaseUser, isSuperAdmin } = useAuth();
   const [clients, setClients] = useState<UserProfile[]>([]);
@@ -698,6 +701,18 @@ export function ClientRegistrationManagement({
               />
             </DetailSection>
 
+            {/* Direct Workplace Link & Sharing */}
+            <WorkplaceLinkPanel
+              client={selectedClient}
+              clientPhone={selectedPrivate?.phone || ''}
+              onToast={onToast}
+              onOpenFullActivation={
+                onOpenActivationForClient
+                  ? () => onOpenActivationForClient(selectedClient.uid)
+                  : undefined
+              }
+            />
+
             {/* 2. Location Information */}
             <DetailSection title="2. Location Information">
               <DetailGrid
@@ -885,7 +900,7 @@ export function ClientRegistrationManagement({
 
             {actionModal.type === 'approve' && !actionModal.client.emailVerified && (
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
-                Note: This client has not verified their email address yet. Approving will record approval, but the Workplace gate will still require email verification.
+                Note: This client has not verified their email address yet. Approving will record approval, but the account lifecycle will remain PENDING_EMAIL_VERIFICATION and Workplace access will remain locked until email verification is complete.
               </div>
             )}
 

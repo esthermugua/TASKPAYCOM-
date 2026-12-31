@@ -10,6 +10,7 @@ import {
   recordWebhookPaymentIfMonthlyActivation,
   registerMembershipAndReferralRoutes,
 } from './server-membership-referral';
+import { registerActivationRoutes } from './server-activation';
 import {
   getFirebaseConfigSource,
   getFirebaseProjectId,
@@ -86,6 +87,9 @@ export function createApp() {
 
   // Monthly Client Account Activation & Client Referral Programme Engine
   registerMembershipAndReferralRoutes(app);
+
+  // Client Activation Checklist, Backend Activation Gate & Direct Workplace Links
+  registerActivationRoutes(app);
 
   // Lightweight health & integration readiness endpoints (never exposes secret keys)
   app.get('/api/health', (_req, res) => {

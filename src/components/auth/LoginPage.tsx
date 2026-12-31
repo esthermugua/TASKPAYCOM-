@@ -88,6 +88,14 @@ export function LoginPage({
   const [referralHint, setReferralHint] = useState<{ valid: boolean; text: string } | null>(null);
   const [checkingRef, setCheckingRef] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [hasReturnWorkplaceLink] = useState(() => {
+    try {
+      const target = window.sessionStorage.getItem('tp_return_to_workplace') || '';
+      return target.startsWith('/client?wlink=');
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
     if (!portal.allowRegistration) return;
@@ -249,6 +257,16 @@ export function LoginPage({
             : portal.welcomeSubtitle}
         </p>
       </div>
+
+      {/* Direct Workplace Link Sign-In Notice */}
+      {hasReturnWorkplaceLink && (
+        <div
+          role="status"
+          className="mb-5 p-3.5 rounded-xl bg-[#38BDF8]/10 border border-[#38BDF8]/30 text-xs text-[#BAE6FD]"
+        >
+          Sign in with your registered TASKPAY.COM account to open your direct workplace link. You will be taken straight to your workplace after verification.
+        </div>
+      )}
 
       {/* Password Reset Confirmation Banner */}
       {showResetSuccess && (

@@ -55,6 +55,7 @@ export type AdminTab =
   // CLIENT OPERATIONS
   | 'clients'
   | 'registration_management'
+  | 'activation_management'
   | 'client_verification'
   | 'reviews'
   | 'complaints'
@@ -146,6 +147,7 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'clients', label: 'Client Management', icon: Users, permission: 'manage_clients' },
       { id: 'registration_management', label: 'Client Registration Management', icon: UserCheck, permission: 'manage_clients' },
+      { id: 'activation_management', label: 'Activation & Access Management', icon: ShieldCheck, permission: 'manage_clients' },
       { id: 'client_verification', label: 'Client Verification', icon: BadgeCheck, permission: 'manage_clients' },
       { id: 'reviews', label: 'Client Reviews', icon: Star, permission: 'moderate_reviews' },
       { id: 'complaints', label: 'Complaints', icon: ShieldAlert, permission: 'manage_support' },

@@ -1,5 +1,6 @@
 import {
   doc,
+  getDoc,
   runTransaction,
   serverTimestamp,
   setDoc,
@@ -8,7 +9,10 @@ import {
 import { db } from './firebase';
 import { attachAuditLog, attachAuditLogTx } from './audit';
 import { getClientCode, makeId, makeReference } from './format';
+import { computeEffectiveMembershipStatus, loadMembershipSettings } from './membership';
 import { qualifyAndRewardReferralAtomic } from './referrals';
+import { appendHistoryEntry, computeAccountLifecycleStatus } from './registration';
+import type { ClientMembershipRecord } from '../types/membershipReferral';
 import type {
   AccountStatus,
   ClientApprovalStatus,
@@ -105,14 +109,82 @@ export async function updateClientStatusAtomic(params: {
     throw new Error('A clear administrative reason (at least 4 characters) is required for this action.');
   }
 
+  const nowIso = new Date().toISOString();
+  const nextApproval = params.approvalStatus ?? inferApprovalStatus(params.client);
+  const notSuspended = params.nextStatus !== 'suspended' && params.nextStatus !== 'disabled';
+  const notRejected = nextApproval !== 'rejected';
+  let needsActivation = false;
+
+  if (params.approvalStatus === 'approved' && notSuspended) {
+    const [memSettings, memSnap] = await Promise.all([
+      loadMembershipSettings(),
+      getDoc(doc(db, 'clientMemberships', params.client.uid)).catch(() => null),
+    ]);
+    const membership = memSnap && memSnap.exists() ? (memSnap.data() as ClientMembershipRecord) : null;
+    const eff = computeEffectiveMembershipStatus(
+      membership,
+      memSettings,
+      params.client.registrationSubmittedAt || undefined,
+    );
+    needsActivation = memSettings.activationRequired && !eff.hasAccess;
+  }
+
+  const lifecycleStatus = computeAccountLifecycleStatus({
+    accountExists: true,
+    emailVerified: Boolean(params.client.emailVerified),
+    registrationComplete: Boolean(params.client.onboardingComplete),
+    adminApproved: nextApproval === 'approved',
+    activationSatisfied: !needsActivation,
+    notSuspended,
+    notRejected,
+    approvalStatus: nextApproval,
+  });
+
+  const history = appendHistoryEntry(params.client.registrationHistory, {
+    stage:
+      lifecycleStatus === 'ACTIVE'
+        ? 'activated'
+        : lifecycleStatus === 'SUSPENDED'
+          ? 'suspended'
+          : lifecycleStatus === 'REJECTED'
+            ? 'rejected'
+            : lifecycleStatus === 'CORRECTION_REQUIRED'
+              ? 'corrections_requested'
+              : lifecycleStatus === 'APPROVED'
+                ? 'approved_awaiting_activation'
+                : 'pending_admin_review',
+    title: params.actionCode.replace(/_/g, ' '),
+    detail: cleanReason || `Account updated to lifecycle=${lifecycleStatus}.`,
+    actorEmail: params.actor.email,
+    timestampIso: nowIso,
+  });
+
   const batch = writeBatch(db);
   const updates: Record<string, unknown> = {
     status: params.nextStatus,
+    accountLifecycleStatus: lifecycleStatus,
     statusReason: cleanReason,
+    registrationHistory: history,
     updatedAt: serverTimestamp(),
   };
   if (params.approvalStatus) updates.approvalStatus = params.approvalStatus;
   if (params.reviewNotes !== undefined) updates.reviewNotes = params.reviewNotes.trim().slice(0, 500);
+  if (params.approvalStatus === 'approved' && notSuspended) {
+    updates.approvedAt = nowIso;
+    updates.approvedBy = params.actor.email.slice(0, 160);
+    updates.correctionRequest = null;
+    if (lifecycleStatus === 'ACTIVE') {
+      updates.workplaceAccessGrantedAt = nowIso;
+    }
+  } else if (params.approvalStatus === 'rejected') {
+    updates.rejectedAt = nowIso;
+    updates.rejectedBy = params.actor.email.slice(0, 160);
+    updates.rejectionReason = cleanReason;
+  } else if (params.nextStatus === 'suspended' || params.nextStatus === 'disabled') {
+    updates.suspendedAt = nowIso;
+    updates.suspendedBy = params.actor.email.slice(0, 160);
+    updates.suspensionReason = cleanReason;
+  }
 
   batch.update(doc(db, 'users', params.client.uid), updates);
 
@@ -137,9 +209,9 @@ export async function updateClientStatusAtomic(params: {
     action: params.actionCode,
     targetType: 'client',
     targetId: params.client.uid,
-    summary: `${params.actionCode}: ${params.client.displayName} (${getClientCode(params.client.uid, params.client.clientId)}) -> status=${params.nextStatus}${params.approvalStatus ? `, approval=${params.approvalStatus}` : ''}.`,
+    summary: `${params.actionCode}: ${params.client.displayName} (${getClientCode(params.client.uid, params.client.clientId)}) -> status=${params.nextStatus}${params.approvalStatus ? `, approval=${params.approvalStatus}` : ''}, lifecycle=${lifecycleStatus}.`,
     previousValue: `status=${params.client.status}, approval=${inferApprovalStatus(params.client)}`,
-    newValue: `status=${params.nextStatus}${params.approvalStatus ? `, approval=${params.approvalStatus}` : ''}`,
+    newValue: `status=${params.nextStatus}${params.approvalStatus ? `, approval=${params.approvalStatus}` : ''}, lifecycle=${lifecycleStatus}`,
     reason: cleanReason || 'Administrative update',
     result: 'success',
     relatedRecordId: params.client.uid,

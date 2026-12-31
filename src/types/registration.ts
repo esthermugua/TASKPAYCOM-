@@ -1,3 +1,12 @@
+export type AccountLifecycleStatus =
+  | 'PENDING_EMAIL_VERIFICATION'
+  | 'PENDING_ADMIN_APPROVAL'
+  | 'APPROVED'
+  | 'ACTIVE'
+  | 'REJECTED'
+  | 'SUSPENDED'
+  | 'CORRECTION_REQUIRED';
+
 export type RegistrationStageStatus =
   | 'incomplete'
   | 'submitted'
@@ -102,6 +111,7 @@ export interface RegistrationStatusBreakdown {
 
 export interface ComputedRegistrationState {
   status: RegistrationStageStatus;
+  lifecycleStatus: AccountLifecycleStatus;
   label: string;
   description: string;
   badgeTone: string;

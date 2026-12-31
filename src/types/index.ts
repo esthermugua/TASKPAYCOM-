@@ -115,6 +115,7 @@ export interface UserProfile {
   workplaceWelcomeSeen?: boolean;
   workplaceWelcomeSeenAt?: string;
   workplaceAccessGrantedAt?: string;
+  accountLifecycleStatus?: import('./registration').AccountLifecycleStatus;
   lastActivityAt?: Timestamp | null;
   lastLoginAt?: Timestamp | null;
   createdAt?: Timestamp | null;

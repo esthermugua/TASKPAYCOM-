@@ -135,6 +135,15 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
   // Hydrate draft from localStorage once (non-sensitive fields only)
   useEffect(() => {
     if (!draftKey) return;
+    if (profile?.onboardingComplete === true || profile?.approvalStatus === 'approved') {
+      try {
+        window.localStorage.removeItem(draftKey);
+        window.localStorage.removeItem('taskpaycom_pending_ref');
+      } catch {
+        // ignore
+      }
+      return;
+    }
     try {
       const raw = window.localStorage.getItem(draftKey);
       if (!raw) return;
@@ -653,7 +662,9 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         ...coreUserFields,
         // Strictly preserve pending status for new/pending clients; never allow client self-approval,
         // and never demote an already-approved account completing profile fields.
-        ...(!isAlreadyApproved ? { approvalStatus: 'pending' } : {}),
+        ...(!isAlreadyApproved
+          ? { approvalStatus: 'pending', accountLifecycleStatus: 'PENDING_ADMIN_APPROVAL' }
+          : {}),
         registrationReference: effectiveRegRef,
         registrationSubmittedAt: effectiveSubmittedAt,
         emailVerifiedAt: effectiveEmailVerifiedAt,
@@ -675,6 +686,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         lastWatchDate: todayDateKey(),
         ...coreUserFields,
         approvalStatus: 'pending',
+        accountLifecycleStatus: 'PENDING_ADMIN_APPROVAL',
         registrationMethod: activeUser.providerData.some((p) => p.providerId === 'google.com')
           ? 'google'
           : activeUser.providerData.some((p) => p.providerId === 'password')

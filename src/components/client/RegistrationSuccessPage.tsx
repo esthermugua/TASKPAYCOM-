@@ -15,9 +15,11 @@ import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { BRAND } from '../../config/brand';
 import {
+  ACCOUNT_LIFECYCLE_LABELS,
   computeRegistrationState,
   getRegistrationReference,
   getResendCooldownState,
+  purgeStaleRegistrationStorage,
   recordEmailVerifiedTimestamp,
   recordResendAttempt,
 } from '../../lib/registration';
@@ -125,6 +127,13 @@ export function RegistrationSuccessPage({
     membershipSettings,
   });
 
+  useEffect(() => {
+    if (uid && computed.workplaceGranted && computed.lifecycleStatus === 'ACTIVE' && onEnterWorkplace) {
+      purgeStaleRegistrationStorage(uid);
+      onEnterWorkplace();
+    }
+  }, [uid, computed.workplaceGranted, computed.lifecycleStatus, onEnterWorkplace]);
+
   const handleRefresh = async () => {
     setRefreshing(true);
     setError(null);
@@ -216,9 +225,12 @@ export function RegistrationSuccessPage({
             <p className="text-sm text-[#94A3B8] leading-relaxed max-w-xl mx-auto">
               Thank you for registering with TASKPAY.COM. Your submission is recorded and now moving through our secure verification, administrator review, and activation workflow.
             </p>
-            <div className="pt-1 flex justify-center">
+            <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
               <span className={`px-3 py-1 text-xs font-bold rounded-lg border ${computed.badgeTone}`}>
                 {computed.label}
+              </span>
+              <span className="px-2.5 py-1 text-[11px] font-mono font-semibold rounded-lg border border-white/10 bg-white/[0.04] text-[#CBD5E1]">
+                Status: {ACCOUNT_LIFECYCLE_LABELS[computed.lifecycleStatus]}
               </span>
             </div>
           </div>

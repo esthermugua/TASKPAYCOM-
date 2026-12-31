@@ -117,6 +117,7 @@ service cloud.firestore {
           'suspendedAt', 'suspendedBy', 'suspensionReason',
           'correctionRequest', 'registrationHistory', 'referralCodeUsed',
           'workplaceWelcomeSeen', 'workplaceWelcomeSeenAt', 'workplaceAccessGrantedAt',
+          'accountLifecycleStatus',
           'lastActivityAt', 'lastLoginAt', 'createdAt', 'updatedAt'
         ])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
@@ -196,6 +197,7 @@ service cloud.firestore {
         && (!('workplaceWelcomeSeen' in data) || data.workplaceWelcomeSeen is bool)
         && (!('workplaceWelcomeSeenAt' in data) || (data.workplaceWelcomeSeenAt is string && data.workplaceWelcomeSeenAt.size() <= 40))
         && (!('workplaceAccessGrantedAt' in data) || (data.workplaceAccessGrantedAt is string && data.workplaceAccessGrantedAt.size() <= 40))
+        && (!('accountLifecycleStatus' in data) || data.accountLifecycleStatus in ['PENDING_EMAIL_VERIFICATION', 'PENDING_ADMIN_APPROVAL', 'APPROVED', 'ACTIVE', 'REJECTED', 'SUSPENDED', 'CORRECTION_REQUIRED'])
         && (!('lastActivityAt' in data) || data.lastActivityAt is timestamp)
         && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp)
         && data.createdAt is timestamp
@@ -639,6 +641,7 @@ service cloud.firestore {
         && (
           incoming().role != 'client' || (
             (!('approvalStatus' in incoming()) || incoming().approvalStatus == 'pending')
+            && (!('accountLifecycleStatus' in incoming()) || incoming().accountLifecycleStatus in ['PENDING_EMAIL_VERIFICATION', 'PENDING_ADMIN_APPROVAL'])
             && (!('emailVerified' in incoming()) || incoming().emailVerified == request.auth.token.email_verified)
             && (!('activationPaid' in incoming()) || incoming().activationPaid == false)
             && (!('outstandingFeeUsd' in incoming()) || incoming().outstandingFeeUsd == 0)
@@ -692,6 +695,7 @@ service cloud.firestore {
             'suspendedAt', 'suspendedBy', 'suspensionReason',
             'correctionRequest', 'registrationHistory', 'referralCodeUsed',
             'workplaceWelcomeSeen', 'workplaceWelcomeSeenAt', 'workplaceAccessGrantedAt',
+            'accountLifecycleStatus',
             'lastActivityAt', 'lastLoginAt', 'updatedAt'
           ])) ||
           // Tier 1B: Admin limited governance & registration review (cannot assign roles or modify super_admins)
@@ -703,6 +707,7 @@ service cloud.firestore {
               'approvedAt', 'approvedBy', 'rejectedAt', 'rejectedBy', 'rejectionReason',
               'suspendedAt', 'suspendedBy', 'suspensionReason',
               'correctionRequest', 'registrationHistory', 'workplaceAccessGrantedAt',
+              'accountLifecycleStatus',
               'tier', 'walletBalance', 'pendingBalance', 'totalEarned', 'totalWithdrawn', 'updatedAt'
             ])) ||
           // Tier 2A: Self onboarding, profile & login timestamp update (cannot alter role/status/approvalStatus/permissions)
@@ -727,6 +732,7 @@ service cloud.firestore {
             && existing().role == 'client'
             && existing().status in ['active', 'pending']
             && incoming().approvalStatus == 'pending'
+            && (!('accountLifecycleStatus' in incoming().diff(existing()).affectedKeys()) || incoming().accountLifecycleStatus == 'PENDING_ADMIN_APPROVAL')
             && (!('emailVerified' in incoming().diff(existing()).affectedKeys()) || incoming().emailVerified == request.auth.token.email_verified)
             && (
               ((!('onboardingComplete' in existing()) || existing().onboardingComplete == false) && incoming().onboardingComplete == true) ||
@@ -742,7 +748,7 @@ service cloud.firestore {
               'termsAccepted', 'privacyAccepted', 'termsAcceptedAt', 'privacyAcceptedAt',
               'termsVersion', 'privacyVersion', 'accuracyConfirmed', 'accuracyConfirmedAt',
               'onboardingStep', 'onboardingComplete', 'currency', 'email', 'emailVerified',
-              'approvalStatus', 'registrationReference', 'registrationSubmittedAt',
+              'approvalStatus', 'accountLifecycleStatus', 'registrationReference', 'registrationSubmittedAt',
               'emailVerifiedAt', 'resubmittedAt', 'correctionRequest',
               'referralCodeUsed', 'registrationHistory', 'updatedAt'
             ])) ||
@@ -2103,6 +2109,51 @@ service cloud.firestore {
       allow get, list: if isAdminOrAbove();
       allow create: if isAdminOrAbove() && isValidId(logId) && incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    match /workplaceAccessLinks/{linkId} {
+      // Strictly owner-only get (never reveals other clients' links) or authorised admin governance
+      allow get: if isValidId(linkId) && isSignedIn() && (
+        isAdminOrAbove() ||
+        (resource != null && existing().clientUid == request.auth.uid)
+      );
+      allow list: if isAdminOrAbove();
+      allow create: if isAdminOrAbove()
+        && isValidId(linkId)
+        && incoming().keys().hasAll([
+          'id', 'clientUid', 'targetPath', 'tokenHash', 'expiresAtIso',
+          'status', 'createdByUid', 'createdByEmail', 'createdAtIso', 'openCount',
+          'createdAt', 'updatedAt'
+        ])
+        && incoming().id == linkId
+        && isValidId(incoming().clientUid)
+        && incoming().targetPath == '/client'
+        && incoming().tokenHash is string && incoming().tokenHash.size() == 64
+        && incoming().status == 'active'
+        && incoming().createdByUid == request.auth.uid
+        && incoming().openCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(linkId)
+        && incoming().id == existing().id
+        && incoming().clientUid == existing().clientUid
+        && incoming().tokenHash == existing().tokenHash
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdminOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'revokedAtIso', 'revokedByEmail', 'revocationReason',
+            'lastSharedChannel', 'lastSharedAtIso', 'lastOpenedAtIso', 'openCount', 'updatedAt'
+          ])) ||
+          (existing().clientUid == request.auth.uid
+            && existing().status == 'active'
+            && incoming().openCount == existing().openCount + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastOpenedAtIso', 'openCount', 'updatedAt'
+            ]))
+        );
+      allow delete: if false;
     }
   }
 }

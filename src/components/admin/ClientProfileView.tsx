@@ -63,6 +63,7 @@ import {
 import { adjustClientWalletAtomic } from '../../lib/clientOps';
 import { COUNTRIES, BUSINESS_CATEGORIES } from '../../config/locations';
 import { CURRENCY_CONFIG, type CurrencyCode, type PlanTier } from '../../config/brand';
+import { WorkplaceLinkPanel } from './WorkplaceLinkPanel';
 import type {
   AuditLogItem,
   AuthLogItem,
@@ -919,6 +920,12 @@ export function ClientProfileView({
                   </div>
                 </div>
               )}
+
+              <WorkplaceLinkPanel
+                client={client}
+                clientPhone={privateProfile?.phone || ''}
+                onToast={onToast}
+              />
 
               <div className="glass-panel rounded-2xl p-6 space-y-5">
                 <div>
