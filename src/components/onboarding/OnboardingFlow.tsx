@@ -16,6 +16,7 @@ import {
   User,
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType, storage } from '../../lib/firebase';
+import { advanceReferralProfileCompleted } from '../../lib/referrals';
 import { useAuth } from '../../contexts/AuthContext';
 import { CURRENCY_CONFIG, type CurrencyCode } from '../../config/brand';
 import {
@@ -461,6 +462,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       );
 
       await batch.commit();
+      void advanceReferralProfileCompleted(firebaseUser.uid).catch(() => undefined);
       if (draftKey) {
         try {
           window.localStorage.removeItem(draftKey);

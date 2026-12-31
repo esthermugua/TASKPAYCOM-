@@ -6,6 +6,10 @@ import { createServer as createViteServer } from 'vite';
 import { registerGmailRoutes } from './server-gmail';
 import { registerVideoAttendanceRoutes } from './server-video';
 import { registerComplianceRoutes } from './server-compliance';
+import {
+  recordWebhookPaymentIfMonthlyActivation,
+  registerMembershipAndReferralRoutes,
+} from './server-membership-referral';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -33,6 +37,9 @@ async function startServer() {
 
   // Reusable Policy & Compliance, Fraud Detection & Screening Engine
   registerComplianceRoutes(app);
+
+  // Monthly Client Account Activation & Client Referral Programme Engine
+  registerMembershipAndReferralRoutes(app);
 
   // Lightweight health & integration readiness endpoints (never exposes secret keys)
   app.get('/api/health', (_req, res) => {
@@ -592,7 +599,23 @@ async function startServer() {
       res.status(401).json({ error: 'Invalid Paystack webhook signature.' });
       return;
     }
-    res.json({ received: true, event: String((req.body as { event?: string })?.event || 'unknown') });
+    const eventBody = req.body as {
+      event?: string;
+      data?: {
+        reference?: string;
+        amount?: number;
+        currency?: string;
+        status?: string;
+        metadata?: { purpose?: string };
+      };
+    };
+    const activationHook = recordWebhookPaymentIfMonthlyActivation(eventBody);
+    res.json({
+      received: true,
+      event: String(eventBody?.event || 'unknown'),
+      duplicate: activationHook.duplicate,
+      activationRecorded: activationHook.recorded,
+    });
   });
 
   // Honest transactional email provider readiness check (never simulates delivery)

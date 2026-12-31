@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Eye, EyeOff, Loader2, Lock, ShieldCheck } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Eye, EyeOff, Gift, Loader2, Lock, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import {
   COUNTRIES,
@@ -8,6 +8,7 @@ import {
   normalizeUsername,
 } from '../../config/locations';
 import { AUTH_PORTALS, type AuthPortalId } from '../../config/authPortals';
+import { normalizeReferralCode, validateReferralCode } from '../../lib/referrals';
 import { AuthPortalShell } from './AuthPortalShell';
 
 interface LoginPageProps {
@@ -74,7 +75,53 @@ export function LoginPage({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [referralCode, setReferralCode] = useState(() => {
+    try {
+      const refParam = new URLSearchParams(window.location.search).get('ref');
+      return refParam ? normalizeReferralCode(refParam) : '';
+    } catch {
+      return '';
+    }
+  });
+  const [referralHint, setReferralHint] = useState<{ valid: boolean; text: string } | null>(null);
+  const [checkingRef, setCheckingRef] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!portal.allowRegistration) return;
+    const clean = normalizeReferralCode(referralCode);
+    if (!clean) {
+      setReferralHint(null);
+      try {
+        window.localStorage.removeItem('taskpaycom_pending_ref');
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    try {
+      window.localStorage.setItem('taskpaycom_pending_ref', clean);
+    } catch {
+      // ignore
+    }
+    const timer = window.setTimeout(() => {
+      if (clean.length < 4) {
+        setReferralHint({ valid: false, text: 'Referral code looks too short.' });
+        return;
+      }
+      setCheckingRef(true);
+      void validateReferralCode(clean)
+        .then((res) => {
+          setReferralHint(
+            res.valid
+              ? { valid: true, text: `Valid code from ${res.record?.ownerName || 'a TASKPAY client'}.` }
+              : { valid: false, text: res.error || 'Invalid referral code.' },
+          );
+        })
+        .finally(() => setCheckingRef(false));
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [referralCode, portal.allowRegistration]);
 
   const pwStrength = evaluatePasswordStrength(password);
   const isRegister = portal.allowRegistration && mode === 'register';
@@ -153,6 +200,14 @@ export function LoginPage({
       );
       return;
     }
+    const cleanRef = normalizeReferralCode(referralCode);
+    if (cleanRef) {
+      const refCheck = await validateReferralCode(cleanRef);
+      if (!refCheck.valid) {
+        setLocalError(refCheck.error || 'The referral code entered is invalid.');
+        return;
+      }
+    }
     await signUpWithEmail({
       fullName: fullName.trim(),
       email: email.trim().toLowerCase(),
@@ -161,6 +216,7 @@ export function LoginPage({
       username: cleanUser,
       password,
       acceptedTerms: true,
+      referralCode: cleanRef || undefined,
     });
   };
 
@@ -516,6 +572,37 @@ export function LoginPage({
                 placeholder="Repeat password"
                 className="tp-auth-input"
               />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="reg-referral-code"
+                className="flex items-center gap-1.5 text-xs font-medium text-[#CBD5E1] mb-1"
+              >
+                <Gift className="w-3.5 h-3.5 text-[#4ADE80]" />
+                <span>Referral code (optional)</span>
+              </label>
+              <input
+                id="reg-referral-code"
+                type="text"
+                value={referralCode}
+                onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
+                maxLength={24}
+                placeholder="e.g. TP-AB3K9Q"
+                className="tp-auth-input font-mono tracking-wide"
+              />
+              {checkingRef && (
+                <p className="mt-1 text-[11px] text-[#94A3B8]">Checking referral code...</p>
+              )}
+              {!checkingRef && referralHint && (
+                <p
+                  className={`mt-1 text-[11px] ${
+                    referralHint.valid ? 'text-[#4ADE80]' : 'text-rose-300'
+                  }`}
+                >
+                  {referralHint.text}
+                </p>
+              )}
             </div>
           </div>
 

@@ -22,6 +22,8 @@ import { ClientHistoryView } from './components/client/ClientHistoryView';
 import { DepositsView } from './components/client/DepositsView';
 import { WalletView } from './components/client/WalletView';
 import { SubscriptionsView } from './components/client/SubscriptionsView';
+import { MembershipActivationView } from './components/client/MembershipActivationView';
+import { ReferAndEarnView } from './components/client/ReferAndEarnView';
 import { ReviewsSupportView } from './components/client/ReviewsSupportView';
 import { ClientSectionGate } from './components/client/ClientSectionGate';
 import { StaffWorkplace } from './components/staff/StaffWorkplace';
@@ -34,9 +36,13 @@ import { AcademicMarketplaceAdmin } from './components/admin/AcademicMarketplace
 import { VideoOperations } from './components/admin/VideoOperations';
 import { VideoMonitoringAdmin } from './components/admin/VideoMonitoringAdmin';
 import { PolicyComplianceCentre, type ComplianceSection } from './components/admin/PolicyComplianceCentre';
+import { MembershipManagementAdmin } from './components/admin/MembershipManagementAdmin';
+import { ReferralManagementAdmin } from './components/admin/ReferralManagementAdmin';
 import { ClientComplianceView } from './components/client/ClientComplianceView';
 import { loadClientActiveRestriction } from './lib/compliance';
+import { computeEffectiveMembershipStatus, loadClientMembershipBundle } from './lib/membership';
 import type { ClientRestrictionRecord } from './types/compliance';
+import type { MembershipSettings } from './types/membershipReferral';
 import { FinanceControlCentre } from './components/admin/FinanceControlCentre';
 import { CommercialControl } from './components/admin/CommercialControl';
 import { CommsAndSupport } from './components/admin/CommsAndSupport';
@@ -70,6 +76,10 @@ function AppInner() {
   const [clientTab, setClientTab] = useState<ClientTab>('dashboard');
   const [adminTab, setAdminTab] = useState<AdminTab>('overview');
   const [activeRestriction, setActiveRestriction] = useState<ClientRestrictionRecord | null>(null);
+  const [membershipBanner, setMembershipBanner] = useState<{
+    settings: MembershipSettings;
+    status: string;
+  } | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const wasSignedIn = useRef(false);
 
@@ -133,6 +143,7 @@ function AppInner() {
 
   const isLoginRoute =
     pathname === '/login' ||
+    pathname === '/register' ||
     pathname === '/staff/login' ||
     pathname === '/admin/login' ||
     pathname === '/super-admin/login';
@@ -180,22 +191,46 @@ function AppInner() {
   useEffect(() => {
     if (pathname === '/client' && search.includes('academicPayRef=')) {
       setClientTab('academic_requests');
+    } else if (pathname === '/client' && search.includes('activationPayRef=')) {
+      setClientTab('membership');
     }
   }, [pathname, search]);
 
   useEffect(() => {
     if (!authReady || !firebaseUser) {
       setActiveRestriction(null);
+      setMembershipBanner(null);
       return;
     }
     let cancelled = false;
     void loadClientActiveRestriction(firebaseUser.uid).then((res) => {
       if (!cancelled) setActiveRestriction(res);
     });
+    if (role === 'client') {
+      void loadClientMembershipBundle(firebaseUser.uid)
+        .then((bundle) => {
+          if (cancelled) return;
+          if (!bundle.settings.activationRequired) {
+            setMembershipBanner(null);
+            return;
+          }
+          const eff = computeEffectiveMembershipStatus(bundle.membership, bundle.settings);
+          if (eff.status === 'AWAITING_PAYMENT' || eff.status === 'EXPIRED') {
+            setMembershipBanner({ settings: bundle.settings, status: eff.status });
+          } else {
+            setMembershipBanner(null);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setMembershipBanner(null);
+        });
+    } else {
+      setMembershipBanner(null);
+    }
     return () => {
       cancelled = true;
     };
-  }, [authReady, firebaseUser, pathname]);
+  }, [authReady, firebaseUser, pathname, role, clientTab]);
 
   if (!authReady) {
     return (
@@ -351,7 +386,8 @@ function AppInner() {
     const portalConfig = AUTH_PORTALS[portalId];
     const loginParams = new URLSearchParams(search);
     const loginInitialMode =
-      portalConfig.allowRegistration && loginParams.get('mode') === 'register'
+      portalConfig.allowRegistration &&
+      (pathname === '/register' || loginParams.get('mode') === 'register')
         ? 'register'
         : 'signin';
     const resetSuccessBanner = loginParams.get('reset') === 'success';
@@ -497,6 +533,18 @@ function AppInner() {
           )}
 
           {/* COMMERCIAL */}
+          {(adminTab === 'membership_mgmt' || adminTab === 'membership_reports') && (
+            <MembershipManagementAdmin
+              initialSection={adminTab === 'membership_reports' ? 'reports' : 'overview'}
+              onToast={showToast}
+            />
+          )}
+          {(adminTab === 'referral_mgmt' || adminTab === 'referral_reports') && (
+            <ReferralManagementAdmin
+              initialSection={adminTab === 'referral_reports' ? 'reports' : 'overview'}
+              onToast={showToast}
+            />
+          )}
           {(adminTab === 'commercial_registration' ||
             adminTab === 'commercial_activation' ||
             adminTab === 'commercial_premium' ||
@@ -641,11 +689,38 @@ function AppInner() {
             </button>
           </div>
         )}
+        {membershipBanner && clientTab !== 'membership' && (
+          <div className="mb-5 rounded-2xl bg-amber-500/12 border border-amber-500/35 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-amber-100">
+              <p className="font-bold">
+                Monthly Account Activation {membershipBanner.status === 'EXPIRED' ? 'Expired' : 'Required'} · {membershipBanner.settings.currency} {membershipBanner.settings.monthlyFee} / calendar month
+              </p>
+              <p className="text-amber-200/80 mt-0.5">
+                Complete your verified Paystack activation payment to keep full access to client features.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setClientTab('membership')}
+              className="px-3.5 py-1.5 text-xs font-bold rounded-xl bg-[#00D98B] text-[#050A12] hover:bg-[#0BE897] shrink-0 cursor-pointer"
+            >
+              Activate Now
+            </button>
+          </div>
+        )}
         {clientTab === 'compliance' ? (
           <ClientComplianceView
             onToast={showToast}
             onContactSupport={() => setClientTab('support')}
           />
+        ) : clientTab === 'membership' ? (
+          <MembershipActivationView
+            search={search}
+            onNavigate={navigate}
+            onToast={showToast}
+          />
+        ) : clientTab === 'referrals' ? (
+          <ReferAndEarnView onToast={showToast} />
         ) : clientTab === 'academic_requests' ? (
           <MyAcademicRequestsView
             search={search}

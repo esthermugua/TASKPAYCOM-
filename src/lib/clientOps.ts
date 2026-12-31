@@ -8,6 +8,7 @@ import {
 import { db } from './firebase';
 import { attachAuditLog, attachAuditLogTx } from './audit';
 import { getClientCode, makeId, makeReference } from './format';
+import { qualifyAndRewardReferralAtomic } from './referrals';
 import type {
   AccountStatus,
   ClientApprovalStatus,
@@ -145,6 +146,12 @@ export async function updateClientStatusAtomic(params: {
   });
 
   await batch.commit();
+  if (params.approvalStatus === 'approved') {
+    void qualifyAndRewardReferralAtomic({
+      actor: params.actor,
+      referredUid: params.client.uid,
+    }).catch(() => undefined);
+  }
 }
 
 export async function updateClientProfileAtomic(params: {

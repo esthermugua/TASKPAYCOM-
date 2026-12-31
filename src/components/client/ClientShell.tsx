@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CreditCard,
+  Gift,
   GraduationCap,
   History,
   Home,
@@ -31,6 +32,8 @@ export type ClientTab =
   | 'history'
   | 'deposits'
   | 'wallet'
+  | 'membership'
+  | 'referrals'
   | 'subscriptions'
   | 'support'
   | 'compliance'
@@ -52,7 +55,9 @@ const NAV_ITEMS: { id: ClientTab; label: string; icon: typeof LayoutDashboard }[
   { id: 'history', label: 'Viewing History', icon: History },
   { id: 'deposits', label: 'Deposits', icon: ArrowDownLeft },
   { id: 'wallet', label: 'Wallet & Payouts', icon: Wallet },
-  { id: 'subscriptions', label: 'Membership', icon: CreditCard },
+  { id: 'membership', label: 'Membership & Activation', icon: CreditCard },
+  { id: 'referrals', label: 'Refer & Earn', icon: Gift },
+  { id: 'subscriptions', label: 'Plans & Upgrades', icon: CreditCard },
   { id: 'support', label: 'Reviews & Support', icon: MessageSquare },
   { id: 'compliance', label: 'Account Status & Appeals', icon: ShieldCheck },
   { id: 'notifications', label: 'Notifications', icon: Bell },

@@ -1814,5 +1814,190 @@ service cloud.firestore {
       allow create: if isVerifiedUser() && isValidId(logId) && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
+
+    // -----------------------------------------------------------------------
+    // Monthly Client Account Activation & Membership Governance
+    // -----------------------------------------------------------------------
+
+    match /membershipSettings/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if isAdminOrAbove();
+      allow create, update: if isSuperAdmin() && isValidId(docId) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /clientMemberships/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdminOrAbove());
+      allow list: if isAdminOrAbove() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && (
+          isSuperAdmin() || (
+            isOwner(userId)
+            && incoming().userId == request.auth.uid
+            && incoming().membershipStatus in ['AWAITING_PAYMENT', 'PAYMENT_PENDING', 'EXEMPT_OFF']
+          )
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && incoming().userId == existing().userId
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() || (
+            isOwner(userId)
+            && incoming().membershipStatus in ['AWAITING_PAYMENT', 'PAYMENT_PENDING', 'EXEMPT_OFF', 'ACTIVE']
+            && (
+              incoming().membershipStatus != 'ACTIVE' ||
+              (incoming().lastPaymentRef is string && incoming().lastPaymentRef.size() >= 6)
+            )
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /membershipPayments/{paymentId} {
+      allow get: if isValidId(paymentId) && isSignedIn() && (existing().userId == request.auth.uid || isAdminOrAbove());
+      allow list: if isAdminOrAbove() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(paymentId)
+        && incoming().id == paymentId
+        && (isSuperAdmin() || incoming().userId == request.auth.uid)
+        && incoming().status in ['initiated', 'pending_verification', 'verified', 'failed']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(paymentId)
+        && incoming().userId == existing().userId
+        && incoming().reference == existing().reference
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin() || (
+            existing().userId == request.auth.uid
+            && existing().status != 'verified'
+            && incoming().status in ['pending_verification', 'verified', 'failed']
+            && (
+              incoming().status != 'verified' ||
+              (incoming().receiptHash is string && incoming().receiptHash.matches('^[a-f0-9]{64}$'))
+            )
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /membershipRenewals/{renewalId} {
+      allow get: if isValidId(renewalId) && isSignedIn() && (existing().userId == request.auth.uid || isAdminOrAbove());
+      allow list: if isAdminOrAbove() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(renewalId)
+        && (isSuperAdmin() || incoming().userId == request.auth.uid)
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /membershipExemptions/{exemptionId} {
+      allow get: if isValidId(exemptionId) && isSignedIn() && (existing().userId == request.auth.uid || isAdminOrAbove());
+      allow list: if isAdminOrAbove() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(exemptionId)
+        && (isSuperAdmin() || (incoming().userId == request.auth.uid && incoming().type == 'system_off_waiver'))
+        && incoming().createdAt == request.time;
+      allow update: if isSuperAdmin() && isValidId(exemptionId);
+      allow delete: if false;
+    }
+
+    match /membershipAuditLogs/{logId} {
+      allow get, list: if isAdminOrAbove();
+      allow create: if isAdminOrAbove() && isValidId(logId) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Client Referral Programme (Strict 1-Owner, 1-Reward, No Self-Referral)
+    // -----------------------------------------------------------------------
+
+    match /referralProgrammeSettings/{docId} {
+      allow get: if isValidId(docId);
+      allow list: if isAdminOrAbove();
+      allow create, update: if isSuperAdmin() && isValidId(docId) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /referralCodes/{codeId} {
+      // Exact code lookup allowed for registration validation; listing restricted to owner/admin
+      allow get: if isValidId(codeId);
+      allow list: if isAdminOrAbove() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(codeId)
+        && incoming().code == codeId
+        && (isSuperAdmin() || incoming().ownerUid == request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSuperAdmin() && isValidId(codeId) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /clientReferrals/{referredUid} {
+      allow get: if isValidId(referredUid) && isSignedIn() && (
+        isAdminOrAbove() ||
+        existing().referrerUid == request.auth.uid ||
+        existing().referredUid == request.auth.uid
+      );
+      allow list: if isAdminOrAbove() || (
+        isSignedIn() && (
+          resource.data.referrerUid == request.auth.uid ||
+          resource.data.referredUid == request.auth.uid
+        )
+      );
+      // Keyed by referredUid: strictly ONE referral owner per client and NO self-referral
+      allow create: if isVerifiedUser()
+        && isValidId(referredUid)
+        && incoming().id == referredUid
+        && incoming().referredUid == request.auth.uid
+        && incoming().referrerUid != request.auth.uid
+        && incoming().adminVerificationStatus == 'pending'
+        && incoming().qualificationStatus == 'pending'
+        && incoming().rewardStatus == 'not_eligible'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(referredUid)
+        && incoming().referrerUid == existing().referrerUid
+        && incoming().referredUid == existing().referredUid
+        && incoming().referralCode == existing().referralCode
+        && incoming().updatedAt == request.time
+        && (
+          isAdminOrAbove() || (
+            existing().referredUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'emailVerified', 'profileCompleted', 'activationStatus',
+              'activationVerifiedAtIso', 'stage', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /referralQualificationRecords/{recordId} {
+      allow get, list: if isAdminOrAbove();
+      allow create: if isVerifiedUser() && isValidId(recordId) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /referralRewards/{rewardId} {
+      allow get: if isValidId(rewardId) && isSignedIn() && (existing().referrerUid == request.auth.uid || isAdminOrAbove());
+      allow list: if isAdminOrAbove() || (isSignedIn() && resource.data.referrerUid == request.auth.uid);
+      allow create: if isAdminOrAbove() && isValidId(rewardId) && incoming().id == rewardId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdminOrAbove() && isValidId(rewardId) && incoming().referrerUid == existing().referrerUid && incoming().referredUid == existing().referredUid && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /referralAuditLogs/{logId} {
+      allow get, list: if isAdminOrAbove();
+      allow create: if isAdminOrAbove() && isValidId(logId) && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
   }
 }
+

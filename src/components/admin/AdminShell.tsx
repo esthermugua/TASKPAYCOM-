@@ -90,6 +90,10 @@ export type AdminTab =
   | 'financial_reports'
   | 'legacy_migration'
   // COMMERCIAL
+  | 'membership_mgmt'
+  | 'referral_mgmt'
+  | 'membership_reports'
+  | 'referral_reports'
   | 'commercial_registration'
   | 'commercial_activation'
   | 'commercial_premium'
@@ -201,6 +205,10 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
     key: 'commercial',
     title: 'Commercial',
     items: [
+      { id: 'membership_mgmt', label: 'Membership & Activation Management', icon: CreditCard, superAdminOnly: true },
+      { id: 'referral_mgmt', label: 'Referral Management', icon: Share2, superAdminOnly: true },
+      { id: 'membership_reports', label: 'Membership Reports', icon: FileBarChart2, permission: 'view_reports' },
+      { id: 'referral_reports', label: 'Referral Reports', icon: FileBarChart2, permission: 'view_reports' },
       { id: 'commercial_registration', label: 'Registration Control', icon: UserCheck, superAdminOnly: true },
       { id: 'commercial_activation', label: 'Activation Fees', icon: CreditCard, superAdminOnly: true },
       { id: 'commercial_premium', label: 'Premium Management', icon: Crown, superAdminOnly: true },
@@ -268,7 +276,7 @@ export function AdminShell({ activeTab, onSelectTab, onBackToClient, children }:
     video: true,
     compliance: true,
     finance: true,
-    commercial: false,
+    commercial: true,
     communication: false,
     organization: false,
     platform: true,

@@ -38,6 +38,11 @@ import { makeId, todayDateKey } from '../lib/format';
 import { recordPolicyAcceptances } from '../lib/policyAcceptance';
 import { POLICY_DEFAULT_VERSION } from '../data/policies/types';
 import {
+  ensureClientReferralCode,
+  normalizeReferralCode,
+  recordReferralAttributionOnce,
+} from '../lib/referrals';
+import {
   checkResetRateLimit,
   getPasswordResetActionSettings,
   isValidRecoveryEmail,
@@ -72,6 +77,7 @@ interface AuthContextValue {
     username: string;
     password: string;
     acceptedTerms?: boolean;
+    referralCode?: string;
   }) => Promise<boolean>;
   resendVerificationEmail: () => Promise<boolean>;
   requestPasswordReset: (
@@ -191,7 +197,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           ? DEFAULT_ROLE_PERMISSIONS.super_admin
           : pendingInvite?.permissions || [];
 
-        let savedDraft: { fullName?: string; username?: string; country?: string; acceptedTerms?: boolean } | null = null;
+        let savedDraft: {
+          fullName?: string;
+          username?: string;
+          country?: string;
+          acceptedTerms?: boolean;
+          referralCode?: string;
+        } | null = null;
         try {
           const rawDraft = window.localStorage.getItem(`taskpaycom_reg_draft_${user.uid}`);
           if (rawDraft) {
@@ -200,6 +212,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               username?: string;
               country?: string;
               acceptedTerms?: boolean;
+              referralCode?: string;
             };
           }
         } catch {
@@ -269,6 +282,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               ],
               event: 'registration',
             }).catch((err) => console.warn('Policy acceptance write skipped:', err));
+          }
+          if (isVerified && initialRole === 'client') {
+            void ensureClientReferralCode(user.uid, String(payload.displayName || 'TASKPAY Client')).catch(() => undefined);
+            let pendingRef = savedDraft?.referralCode || '';
+            if (!pendingRef) {
+              try {
+                pendingRef = window.localStorage.getItem('taskpaycom_pending_ref') || '';
+              } catch {
+                pendingRef = '';
+              }
+            }
+            const cleanRef = normalizeReferralCode(pendingRef);
+            if (cleanRef) {
+              void recordReferralAttributionOnce({
+                referredUid: user.uid,
+                referredName: String(payload.displayName || 'Client'),
+                referredEmail: email,
+                rawCode: cleanRef,
+              })
+                .then(() => {
+                  try {
+                    window.localStorage.removeItem('taskpaycom_pending_ref');
+                  } catch {
+                    // ignore
+                  }
+                })
+                .catch((err) => console.warn('Referral attribution skipped:', err));
+            }
           }
           if (isVerified && email) {
             void writeAuthLogSafe({
@@ -457,6 +498,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       username: string;
       password: string;
       acceptedTerms?: boolean;
+      referralCode?: string;
     }): Promise<boolean> => {
       setSigningIn(true);
       setAuthError(null);
@@ -474,6 +516,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               country: params.country.trim().slice(0, 80),
               username: params.username.trim().replace(/^@/, '').toLowerCase().slice(0, 40),
               acceptedTerms: Boolean(params.acceptedTerms),
+              referralCode: params.referralCode ? normalizeReferralCode(params.referralCode) : undefined,
             }),
           );
         } catch {
