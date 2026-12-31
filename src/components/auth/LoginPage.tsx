@@ -3,13 +3,13 @@ import { Eye, EyeOff, Gift, Loader2, Lock, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import {
   COUNTRIES,
-  DIAL_CODES,
   evaluatePasswordStrength,
   normalizeUsername,
 } from '../../config/locations';
 import { AUTH_PORTALS, type AuthPortalId } from '../../config/authPortals';
 import { normalizeReferralCode, validateReferralCode } from '../../lib/referrals';
 import { AuthPortalShell } from './AuthPortalShell';
+import { PhoneNumberInput } from './PhoneNumberInput';
 
 interface LoginPageProps {
   onNavigate: (path: string) => void;
@@ -492,38 +492,21 @@ export function LoginPage({
               />
             </div>
 
-            <div className="sm:col-span-2">
+            <div className="sm:col-span-2 min-w-0">
               <label
                 htmlFor="reg-phone"
                 className="block text-xs font-medium text-[#CBD5E1] mb-1"
               >
                 Phone Number *
               </label>
-              <div className="flex gap-2">
-                <select
-                  aria-label="Country dial code"
-                  value={dialCode}
-                  onChange={(e) => setDialCode(e.target.value)}
-                  className="tp-auth-input w-32 shrink-0"
-                >
-                  {DIAL_CODES.map((d) => (
-                    <option key={d.label} value={d.code} className="bg-[#080F1B]">
-                      {d.label}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  id="reg-phone"
-                  type="tel"
-                  required
-                  autoComplete="tel-national"
-                  value={phoneLocal}
-                  onChange={(e) => setPhoneLocal(e.target.value)}
-                  maxLength={20}
-                  placeholder="700 000 000"
-                  className="tp-auth-input flex-1 min-w-0"
-                />
-              </div>
+              <PhoneNumberInput
+                id="reg-phone"
+                dialCode={dialCode}
+                onDialCodeChange={setDialCode}
+                phoneLocal={phoneLocal}
+                onPhoneLocalChange={setPhoneLocal}
+                placeholder="700 000 000"
+              />
             </div>
 
             <div>
