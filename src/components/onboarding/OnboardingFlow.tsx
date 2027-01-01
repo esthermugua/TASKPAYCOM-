@@ -28,6 +28,7 @@ import {
   emitAdminRegistrationAlert,
   generateRegistrationReference,
 } from '../../lib/registration';
+import { autoActivateClientAccount } from '../../lib/activationChecklist';
 import {
   REGISTRATION_REQUIRED_POLICIES,
   buildAcceptanceDocId,
@@ -658,12 +659,16 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       };
 
       const isAlreadyApproved = existingUserData?.approvalStatus === 'approved';
+      const isAlreadyActive =
+        existingUserData?.accountLifecycleStatus === 'ACTIVE_REVIEW_PENDING' ||
+        existingUserData?.accountLifecycleStatus === 'ACTIVE_VERIFIED' ||
+        existingUserData?.accountLifecycleStatus === 'ACTIVE';
+      const initialLifecycle = activeUser.emailVerified ? 'ACTIVATION_READY' : 'PENDING_EMAIL';
       const userPayload: Record<string, unknown> = {
         ...coreUserFields,
-        // Strictly preserve pending status for new/pending clients; never allow client self-approval,
-        // and never demote an already-approved account completing profile fields.
-        ...(!isAlreadyApproved
-          ? { approvalStatus: 'pending', accountLifecycleStatus: 'PENDING_ADMIN_APPROVAL' }
+        // Never allow client self-approval to ACTIVE_VERIFIED, and never demote already-active accounts.
+        ...(!isAlreadyApproved && !isAlreadyActive
+          ? { approvalStatus: 'pending', accountLifecycleStatus: initialLifecycle }
           : {}),
         registrationReference: effectiveRegRef,
         registrationSubmittedAt: effectiveSubmittedAt,
@@ -686,7 +691,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         lastWatchDate: todayDateKey(),
         ...coreUserFields,
         approvalStatus: 'pending',
-        accountLifecycleStatus: 'PENDING_ADMIN_APPROVAL',
+        accountLifecycleStatus: initialLifecycle,
         registrationMethod: activeUser.providerData.some((p) => p.providerId === 'google.com')
           ? 'google'
           : activeUser.providerData.some((p) => p.providerId === 'password')
@@ -761,15 +766,16 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         throw new Error(`Saved client profile verification failed for users/${activeUser.uid}.`);
       }
 
-      failedOperation = `verify saved private profile (users/${activeUser.uid}/private/profile)`;
-      let verifiedPrivateSnap;
+      // Optional private profile check — never falsely report a failed write for missing optional fields
       try {
-        verifiedPrivateSnap = await getDocFromServer(privateRef);
-      } catch {
-        verifiedPrivateSnap = await getDoc(privateRef);
-      }
-      if (!verifiedPrivateSnap.exists() || verifiedPrivateSnap.data().uid !== activeUser.uid) {
-        throw new Error(`Saved private profile verification failed at users/${activeUser.uid}/private/profile.`);
+        const verifiedPrivateSnap = await getDocFromServer(privateRef).catch(() => getDoc(privateRef));
+        if (verifiedPrivateSnap.exists() && verifiedPrivateSnap.data().uid !== activeUser.uid) {
+          throw new Error(`Private profile UID mismatch at users/${activeUser.uid}/private/profile.`);
+        }
+      } catch (privErr) {
+        if (privErr instanceof Error && privErr.message.includes('UID mismatch')) {
+          throw privErr;
+        }
       }
 
       failedOperation = 'verify saved policy acceptance records (policyAcceptances)';
@@ -805,6 +811,17 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         reference: effectiveRegRef,
       });
 
+      // Attempt automatic activation immediately when all 5 essential checks pass
+      let autoActivated = false;
+      if (activeUser.emailVerified && verifiedUserData.uid === activeUser.uid) {
+        const actRes = await autoActivateClientAccount({
+          uid: activeUser.uid,
+          email: cleanEmail,
+          profile: verifiedUserData as import('../../types').UserProfile,
+        });
+        autoActivated = actRes.activated;
+      }
+
       // Refresh authenticated session & context profile before redirecting
       failedOperation = 'refresh account session';
       await refreshAccount();
@@ -818,13 +835,25 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
           // Ignore storage cleanup issues
         }
       }
-      try {
-        window.sessionStorage.setItem(`tp_reg_success_${activeUser.uid}`, '1');
-      } catch {
-        // Ignore session storage issues
+      if (!autoActivated) {
+        try {
+          window.sessionStorage.setItem(`tp_reg_success_${activeUser.uid}`, '1');
+        } catch {
+          // Ignore session storage issues
+        }
+      } else {
+        try {
+          window.sessionStorage.removeItem(`tp_reg_success_${activeUser.uid}`);
+        } catch {
+          // Ignore session storage issues
+        }
       }
       setSubmitted(true);
-      onComplete('Registration submitted successfully!');
+      onComplete(
+        autoActivated
+          ? 'Welcome to TASKPAY.COM! Your account is active and ready to use.'
+          : 'Registration saved! Verify your email address to activate your workplace automatically.',
+      );
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       const msg = err instanceof Error ? err.message : String(err);

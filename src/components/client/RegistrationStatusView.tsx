@@ -159,12 +159,16 @@ export function RegistrationStatusView({
     membershipSettings,
   });
 
+  const isActiveState =
+    computed.lifecycleStatus === 'ACTIVE_REVIEW_PENDING' ||
+    computed.lifecycleStatus === 'ACTIVE_VERIFIED';
+
   useEffect(() => {
-    if (standalone && uid && computed.workplaceGranted && computed.lifecycleStatus === 'ACTIVE' && onEnterWorkplace) {
+    if (standalone && uid && computed.workplaceGranted && isActiveState && onEnterWorkplace) {
       purgeStaleRegistrationStorage(uid);
       onEnterWorkplace();
     }
-  }, [standalone, uid, computed.workplaceGranted, computed.lifecycleStatus, onEnterWorkplace]);
+  }, [standalone, uid, computed.workplaceGranted, isActiveState, onEnterWorkplace]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -181,18 +185,21 @@ export function RegistrationStatusView({
         const res = await authedFetch('/api/registration/access-check', {
           method: 'POST',
           body: JSON.stringify({
+            displayName: liveProfile?.displayName,
+            termsAccepted: Boolean(liveProfile?.termsAccepted),
+            privacyAccepted: Boolean(liveProfile?.privacyAccepted),
             onboardingComplete: Boolean(liveProfile?.onboardingComplete),
             approvalStatus: liveProfile?.approvalStatus,
             accountStatus: liveProfile?.status,
-            activationRequired: membershipSettings.activationRequired,
-            activationSatisfied: computed.conditions.find((c) => c.key === 'activation_satisfied')?.passed ?? false,
+            accountLifecycleStatus: liveProfile?.accountLifecycleStatus,
+            postActivationReviewStatus: liveProfile?.postActivationReviewStatus,
           }),
         });
         if (res.ok) {
           const check = (await res.json()) as { allowed?: boolean; lifecycleStatus?: string };
           setNotice(
             check.allowed
-              ? 'Status verified: your account is ACTIVE and ready for the Client Workplace.'
+              ? `Status verified: your account is ${check.lifecycleStatus || computed.lifecycleStatus} and ready for the Client Workplace.`
               : `Status synchronized with Firebase Authentication and Cloud Firestore (${check.lifecycleStatus || computed.lifecycleStatus}).`,
           );
           onToast?.('success', 'Status refreshed.');

@@ -35,6 +35,7 @@ import { AdminOverview } from './components/admin/AdminOverview';
 import { ClientManagement } from './components/admin/ClientManagement';
 import { ClientRegistrationManagement } from './components/admin/ClientRegistrationManagement';
 import { ClientActivationManagement } from './components/admin/ClientActivationManagement';
+import { PostActivationReviewAdmin } from './components/admin/PostActivationReviewAdmin';
 import { MarketplaceControl } from './components/admin/MarketplaceControl';
 import { AcademicMarketplaceAdmin } from './components/admin/AcademicMarketplaceAdmin';
 import { VideoOperations } from './components/admin/VideoOperations';
@@ -55,12 +56,13 @@ import {
   emitAdminRegistrationAlert,
   getRegistrationReference,
   hasSeenWorkplaceWelcome,
+  isActiveLifecycleStatus,
   markWorkplaceWelcomeSeen,
   purgeStaleRegistrationStorage,
   recordEmailVerifiedTimestamp,
 } from './lib/registration';
 import { authedFetch } from './lib/apiAuth';
-import { recordWorkplaceLinkOpened } from './lib/activationChecklist';
+import { autoActivateClientAccount, recordWorkplaceLinkOpened } from './lib/activationChecklist';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from './lib/firebase';
 import { CheckCircle2, CreditCard, LogOut } from 'lucide-react';
@@ -433,7 +435,7 @@ function AppInner() {
     };
   }, [authReady, firebaseUser, role, profile?.registrationSubmittedAt]);
 
-  // Compute authoritative lifecycle state early so hooks can auto-admit ACTIVE clients
+  // Compute authoritative lifecycle state early so hooks can auto-activate & auto-admit active clients
   const activeRegState =
     firebaseUser && profile && role === 'client' && profile.uid === firebaseUser.uid
       ? computeRegistrationState({
@@ -441,14 +443,41 @@ function AppInner() {
           profile,
           membership: clientMembership,
           membershipSettings,
+          authUid: firebaseUser.uid,
         })
       : null;
 
-  // Whenever the server confirms the client account is ACTIVE, purge stale browser drafts /
-  // session flags so refreshes, login redirects, and live approvals land directly on the dashboard.
+  const autoActivateAttemptedRef = useRef<string>('');
+
+  // Automatically activate clients who satisfy all 5 essential checks (including recovered pending accounts)
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !profile || role !== 'client' || !activeRegState) return;
+    if (!activeRegState.eligibleForAutoActivation) return;
+    if (autoActivateAttemptedRef.current === firebaseUser.uid) return;
+    autoActivateAttemptedRef.current = firebaseUser.uid;
+    void autoActivateClientAccount({
+      uid: firebaseUser.uid,
+      email: firebaseUser.email || profile.email || '',
+      profile,
+    }).then((res) => {
+      if (res.activated) {
+        purgeStaleRegistrationStorage(firebaseUser.uid);
+        setShowRegSuccess(false);
+        setClientTab('dashboard');
+        showToast('success', 'Welcome to TASKPAY.COM! Your account is now active.');
+        void refreshAccount();
+      } else {
+        autoActivateAttemptedRef.current = '';
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, firebaseUser?.uid, role, activeRegState?.eligibleForAutoActivation]);
+
+  // Whenever the account is ACTIVE_REVIEW_PENDING or ACTIVE_VERIFIED, purge stale browser drafts /
+  // session flags so refreshes and logins land directly inside the workplace (never Step 5).
   useEffect(() => {
     if (!authReady || !firebaseUser || !activeRegState) return;
-    if (activeRegState.workplaceGranted && activeRegState.lifecycleStatus === 'ACTIVE') {
+    if (activeRegState.workplaceGranted && isActiveLifecycleStatus(activeRegState.lifecycleStatus)) {
       purgeStaleRegistrationStorage(firebaseUser.uid);
       setShowRegSuccess(false);
     }
@@ -760,6 +789,9 @@ function AppInner() {
               onOpenSettings={() => setAdminTab('commercial_registration')}
             />
           )}
+          {adminTab === 'post_activation_review' && (
+            <PostActivationReviewAdmin onToast={showToast} />
+          )}
           {adminTab === 'registration_management' && (
             <ClientRegistrationManagement
               onToast={showToast}
@@ -987,12 +1019,30 @@ function AppInner() {
     );
   }
 
-  if (!profile.onboardingComplete && role === 'client') {
+  // Compute authoritative lifecycle using the 5 essential checks (post-activation review never blocks basic access)
+  const regState =
+    role === 'client'
+      ? computeRegistrationState({
+          firebaseEmailVerified: Boolean(firebaseUser.emailVerified),
+          profile,
+          membership: clientMembership,
+          membershipSettings,
+          authUid: firebaseUser.uid,
+        })
+      : null;
+
+  const isFullyActiveClient = Boolean(
+    regState && regState.workplaceGranted && isActiveLifecycleStatus(regState.lifecycleStatus),
+  );
+
+  // Never send an already active or auto-activation-ready client back to Step 5 onboarding
+  if (!profile.onboardingComplete && !isFullyActiveClient && !regState?.eligibleForAutoActivation && role === 'client') {
     return (
       <>
         <OnboardingFlow
           onComplete={(msg) => {
-            setShowRegSuccess(true);
+            purgeStaleRegistrationStorage(firebaseUser.uid);
+            setShowRegSuccess(!firebaseUser.emailVerified);
             setGatedView('status');
             setClientTab('dashboard');
             if (pathname !== '/client') {
@@ -1006,22 +1056,7 @@ function AppInner() {
     );
   }
 
-  // Enforce the authoritative lifecycle & 7 mandatory Workplace Access conditions
-  const regState =
-    role === 'client'
-      ? computeRegistrationState({
-          firebaseEmailVerified: Boolean(firebaseUser.emailVerified),
-          profile,
-          membership: clientMembership,
-          membershipSettings,
-        })
-      : null;
-
-  const isFullyActiveClient = Boolean(
-    regState && regState.workplaceGranted && regState.lifecycleStatus === 'ACTIVE',
-  );
-
-  // Never trap an ACTIVE client on the registration submission confirmation page
+  // Never trap an ACTIVE_REVIEW_PENDING or ACTIVE_VERIFIED client on the registration submission confirmation page
   if (role === 'client' && showRegSuccess && !isFullyActiveClient) {
     return (
       <>
@@ -1173,6 +1208,28 @@ function AppInner() {
             </div>
           </div>
         )}
+        {role === 'client' &&
+          regState?.lifecycleStatus === 'ACTIVE_REVIEW_PENDING' &&
+          clientTab !== 'profile' && (
+            <div className="mb-5 rounded-2xl bg-[#38BDF8]/10 border border-[#38BDF8]/25 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div className="text-[#BAE6FD]">
+                <p className="font-semibold text-[#F8FAFC]">
+                  Account Active · Post-Activation Review In Progress
+                </p>
+                <p className="mt-0.5 text-[#BAE6FD]/85">
+                  {profile.missingInfoRequest?.message ||
+                    'You have full basic workplace access while our team completes routine review. Phone verification is only required before withdrawals.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setClientTab('profile')}
+                className="px-3 py-1.5 rounded-lg bg-[#38BDF8]/20 hover:bg-[#38BDF8]/30 text-[#F8FAFC] font-semibold shrink-0 cursor-pointer"
+              >
+                Complete Profile
+              </button>
+            </div>
+          )}
         {workplaceLinkNotice && (
           <div
             className={`mb-5 rounded-2xl px-4 py-3.5 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${

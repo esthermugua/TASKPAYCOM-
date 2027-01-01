@@ -341,81 +341,93 @@ export function registerMembershipAndReferralRoutes(app: Express) {
       return;
     }
     const body = (req.body || {}) as {
+      displayName?: string;
+      termsAccepted?: boolean;
+      privacyAccepted?: boolean;
       onboardingComplete?: boolean;
       approvalStatus?: string;
       accountStatus?: string;
-      activationRequired?: boolean;
-      activationSatisfied?: boolean;
+      accountLifecycleStatus?: string;
+      postActivationReviewStatus?: string;
     };
     const isLegacy = Boolean(body.onboardingComplete && !body.approvalStatus && body.accountStatus === 'active');
-    const activationRequired = body.activationRequired === true;
+    const notSuspended = body.accountStatus !== 'suspended' && body.accountStatus !== 'disabled';
+    const notRejected = body.approvalStatus !== 'rejected';
+    const noCorrection =
+      body.approvalStatus !== 'changes_requested' &&
+      body.accountLifecycleStatus !== 'CORRECTION_REQUIRED';
+    const basicIdentitySaved =
+      isLegacy ||
+      Boolean((body.displayName || '').trim().length >= 2 || body.onboardingComplete);
+    const policiesAccepted =
+      isLegacy ||
+      Boolean(body.termsAccepted && body.privacyAccepted) ||
+      Boolean(body.onboardingComplete);
+
     const checks = {
-      accountExists: true,
+      firebaseAccount: true,
       emailVerified: caller.emailVerified,
-      registrationComplete: Boolean(body.onboardingComplete),
-      adminApproved: isLegacy || body.approvalStatus === 'approved',
-      activationSatisfied: isLegacy || !activationRequired || Boolean(body.activationSatisfied),
-      notSuspended: body.accountStatus !== 'suspended' && body.accountStatus !== 'disabled',
-      notRejected: body.approvalStatus !== 'rejected',
+      basicIdentitySaved,
+      policiesAccepted,
+      noSecurityRestriction: notSuspended && notRejected,
     };
-    const allowed = Object.values(checks).every(Boolean);
-    const lifecycleStatus = !checks.notSuspended
+    const essentialPassed = Object.values(checks).every(Boolean);
+    const lifecycleStatus = !checks.noSecurityRestriction
       ? 'SUSPENDED'
-      : !checks.notRejected
-        ? 'REJECTED'
-        : !checks.emailVerified
-          ? 'PENDING_EMAIL_VERIFICATION'
-          : body.approvalStatus === 'changes_requested'
-            ? 'CORRECTION_REQUIRED'
-            : !checks.registrationComplete || !checks.adminApproved
-              ? 'PENDING_ADMIN_APPROVAL'
-              : !checks.activationSatisfied
-                ? 'APPROVED'
-                : 'ACTIVE';
+      : !noCorrection
+        ? 'CORRECTION_REQUIRED'
+        : isLegacy ||
+            body.accountLifecycleStatus === 'ACTIVE_VERIFIED' ||
+            body.postActivationReviewStatus === 'completed'
+          ? 'ACTIVE_VERIFIED'
+          : !checks.emailVerified
+            ? 'PENDING_EMAIL'
+            : body.accountLifecycleStatus === 'ACTIVE_REVIEW_PENDING'
+              ? 'ACTIVE_REVIEW_PENDING'
+              : essentialPassed
+                ? 'ACTIVE_REVIEW_PENDING'
+                : 'PENDING_EMAIL';
+    const allowed =
+      lifecycleStatus === 'ACTIVE_REVIEW_PENDING' || lifecycleStatus === 'ACTIVE_VERIFIED';
+
     const statuses = {
-      accountCreated: checks.accountExists,
+      accountCreated: true,
       emailVerified: checks.emailVerified,
-      registrationStatus: !checks.notSuspended
+      registrationStatus: !notSuspended
         ? 'suspended'
-        : !checks.notRejected
+        : !notRejected
           ? 'rejected'
-          : body.approvalStatus === 'changes_requested'
+          : !noCorrection
             ? 'corrections_requested'
-            : checks.registrationComplete
+            : basicIdentitySaved
               ? 'submitted'
               : 'incomplete',
       adminApprovalStatus: isLegacy
         ? 'legacy_approved'
-        : body.approvalStatus === 'approved'
+        : body.approvalStatus === 'approved' || lifecycleStatus === 'ACTIVE_VERIFIED'
           ? 'approved'
-          : body.approvalStatus === 'changes_requested'
+          : !noCorrection
             ? 'changes_requested'
-            : body.approvalStatus === 'rejected'
+            : !notRejected
               ? 'rejected'
               : 'pending',
-      activationStatus: !activationRequired
-        ? 'off_waived'
-        : body.activationSatisfied
-          ? 'active'
-          : 'awaiting_payment',
+      activationStatus: allowed ? 'active' : 'not_required',
       workplaceAccess: allowed
         ? 'granted'
-        : !checks.notSuspended
+        : !notSuspended
           ? 'blocked_suspended'
-          : !checks.notRejected
+          : !notRejected
             ? 'blocked_rejected'
-            : !checks.registrationComplete
-              ? 'blocked_incomplete'
-              : !checks.emailVerified
-                ? 'blocked_verification'
-                : body.approvalStatus === 'changes_requested'
-                  ? 'blocked_corrections'
-                  : !checks.adminApproved
-                    ? 'blocked_review'
-                    : 'blocked_activation',
+            : !checks.emailVerified
+              ? 'blocked_verification'
+              : !noCorrection
+                ? 'blocked_corrections'
+                : !basicIdentitySaved
+                  ? 'blocked_incomplete'
+                  : 'blocked_policies',
     };
     res.json({
-      allowed: allowed && lifecycleStatus === 'ACTIVE',
+      allowed,
       lifecycleStatus,
       uid: caller.uid,
       email: caller.email,

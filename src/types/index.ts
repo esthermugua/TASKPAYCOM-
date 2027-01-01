@@ -115,7 +115,17 @@ export interface UserProfile {
   workplaceWelcomeSeen?: boolean;
   workplaceWelcomeSeenAt?: string;
   workplaceAccessGrantedAt?: string;
+  activatedAt?: string;
   accountLifecycleStatus?: import('./registration').AccountLifecycleStatus;
+  postActivationReviewStatus?: import('./registration').PostActivationReviewStatus;
+  postActivationReviewNote?: string;
+  postActivationReviewedAt?: string;
+  postActivationReviewedBy?: string;
+  phoneVerificationStatus?: import('./registration').PhoneVerificationStatus;
+  supportingDocsStatus?: import('./registration').SupportingDocsStatus;
+  missingInfoRequest?: import('./registration').MissingInfoRequest | null;
+  policyAcceptancesVerifiedAt?: string;
+  recoveryMigratedAt?: string;
   lastActivityAt?: Timestamp | null;
   lastLoginAt?: Timestamp | null;
   createdAt?: Timestamp | null;

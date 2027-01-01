@@ -16,7 +16,8 @@ import { auth, db } from './firebase';
 import { attachAuditLog } from './audit';
 import { makeId } from './format';
 import { authedFetch } from './apiAuth';
-import { computeEffectiveMembershipStatus, loadMembershipSettings } from './membership';
+import { loadMembershipSettings } from './membership';
+import { buildAcceptanceDocId } from './policyAcceptance';
 import { POLICY_DEFAULT_VERSION } from '../data/policies/types';
 import {
   appendHistoryEntry,
@@ -24,45 +25,41 @@ import {
   generateRegistrationReference,
   getRegistrationReference,
   isLegacyApprovedClient,
+  purgeStaleRegistrationStorage,
 } from './registration';
 import type { UserPrivateProfile, UserProfile } from '../types';
 import type { ClientMembershipRecord, MembershipSettings } from '../types/membershipReferral';
-import type { AccountLifecycleStatus } from '../types/registration';
+import type {
+  CanonicalAccountLifecycleStatus,
+  EssentialActivationCheckKey,
+  PostActivationCheckKey,
+} from '../types/registration';
 
-export type ActivationCheckKey =
-  | 'firebase_account'
-  | 'email_verified'
-  | 'five_stages_complete'
-  | 'personal_info'
-  | 'phone_validation'
-  | 'firestore_profile'
-  | 'terms_accepted'
-  | 'privacy_accepted'
-  | 'policy_metadata'
-  | 'admin_approval'
-  | 'no_corrections_or_rejection'
-  | 'no_suspension_or_restriction'
-  | 'backend_eligibility'
-  | 'uid_consistency';
+export type ActivationCheckKey = EssentialActivationCheckKey | PostActivationCheckKey;
 
 export interface ActivationCheckItem {
   key: ActivationCheckKey;
   label: string;
-  category: 'Identity' | 'Registration' | 'Policies' | 'Governance' | 'Security';
+  category: 'Identity' | 'Policies' | 'Security' | 'Post-Activation Review';
   passed: boolean;
   required: boolean;
   adminResolvable: boolean;
   detail: string;
+  status?: string;
   timestampIso?: string;
 }
 
 export interface ActivationEvaluationResult {
   uid: string;
-  lifecycleStatus: AccountLifecycleStatus;
+  lifecycleStatus: CanonicalAccountLifecycleStatus;
   eligibleForActivation: boolean;
+  eligibleForAutoActivation: boolean;
+  uidConsistent: boolean;
   passedCount: number;
   totalCount: number;
-  failedChecks: ActivationCheckKey[];
+  failedChecks: EssentialActivationCheckKey[];
+  essentialChecks: ActivationCheckItem[];
+  postActivationChecks: ActivationCheckItem[];
   checks: ActivationCheckItem[];
   evaluatedAtIso: string;
   backendVerified: boolean;
@@ -98,15 +95,49 @@ export function normalizePhoneForWhatsApp(phone?: string | null): string {
   return phone.replace(/[^\d]/g, '');
 }
 
+const BLOCKING_RESTRICTION_STATUSES = new Set([
+  'TEMPORARILY_RESTRICTED',
+  'SUSPENDED',
+  'PERMANENTLY_BANNED',
+  'UNDER_INVESTIGATION',
+  'FULL_LOCK',
+  'account_suspended',
+  'account_banned',
+  'permanent_ban',
+  'temporary_suspension',
+]);
+
+function extractPolicyTimestamp(data: { acceptedAt?: unknown; acceptedAtIso?: string } | null): string | undefined {
+  if (!data) return undefined;
+  if (typeof data.acceptedAtIso === 'string' && data.acceptedAtIso) return data.acceptedAtIso;
+  const ts = data.acceptedAt as { toDate?: () => Date } | undefined;
+  if (ts && typeof ts.toDate === 'function') {
+    try {
+      return ts.toDate().toISOString();
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 /**
- * Evaluates all 14 mandatory activation requirements strictly from real Firestore records
- * (zero hardcoded checkmarks, mock values, or local-only overrides).
+ * Evaluates ONLY the 5 essential activation requirements strictly from real Firestore records,
+ * and separately evaluates post-activation review items (which NEVER block basic workplace access).
+ * Missing users/{uid}/private/profile or optional fields never fail basic activation.
  */
 export function evaluateActivationChecklist(params: {
   docId: string;
   profile: UserProfile | null;
   privateProfile: UserPrivateProfile | null;
-  policyDocs: { termsExists: boolean; privacyExists: boolean; termsVersion?: string; privacyVersion?: string; termsAt?: string; privacyAt?: string };
+  policyDocs: {
+    termsExists: boolean;
+    privacyExists: boolean;
+    termsVersion?: string;
+    privacyVersion?: string;
+    termsAt?: string;
+    privacyAt?: string;
+  };
   membership: ClientMembershipRecord | null;
   membershipSettings: MembershipSettings | null;
   hasActiveFullRestriction: boolean;
@@ -119,338 +150,339 @@ export function evaluateActivationChecklist(params: {
     profile,
     privateProfile,
     policyDocs,
-    membership,
-    membershipSettings,
     hasActiveFullRestriction,
     restrictionReason,
   } = params;
 
   const isLegacy = isLegacyApprovedClient(profile);
   const uidValid = Boolean(docId && /^[a-zA-Z0-9_-]{3,128}$/.test(docId));
-  const profileExists = Boolean(profile && profile.uid);
+  const docUidMatches = Boolean(profile && profile.uid === docId);
+  const privateUidMatches = Boolean(!privateProfile?.uid || privateProfile.uid === docId);
+  const uidConsistent = uidValid && docUidMatches && privateUidMatches;
+
   const emailVerified = Boolean(
-    params.firebaseEmailVerified !== undefined ? params.firebaseEmailVerified : profile?.emailVerified === true,
-  );
-  const fiveStagesDone = Boolean(
-    profile && (profile.onboardingComplete === true && (isLegacy || !profile.onboardingStep || profile.onboardingStep >= 5)),
-  );
-  const personalInfoOk = Boolean(
-    profile &&
-      (profile.displayName || '').trim().length >= 2 &&
-      (isLegacy || ((profile.country || '').trim().length >= 2 && (profile.city || profile.county || '').trim().length >= 2 && (profile.handle || '').trim().length >= 3)),
-  );
-  const phoneValid = Boolean(
-    isLegacy || (privateProfile && isValidPhoneNumber(privateProfile.phone)),
-  );
-  const termsAccepted = Boolean(
-    isLegacy || profile?.termsAccepted === true || policyDocs.termsExists,
-  );
-  const privacyAccepted = Boolean(
-    isLegacy || profile?.privacyAccepted === true || policyDocs.privacyExists,
-  );
-  const termsVersion = policyDocs.termsVersion || profile?.termsVersion || '';
-  const privacyVersion = policyDocs.privacyVersion || profile?.privacyVersion || '';
-  const termsAt = policyDocs.termsAt || profile?.termsAcceptedAt || '';
-  const privacyAt = policyDocs.privacyAt || profile?.privacyAcceptedAt || '';
-  const policyMetadataOk = Boolean(
-    isLegacy || (termsVersion && privacyVersion && termsAt && privacyAt),
-  );
-  const adminApproved = Boolean(
-    profile && (profile.role !== 'client' || isLegacy || profile.approvalStatus === 'approved'),
-  );
-  const noCorrectionsOrRejection = Boolean(
-    profile && profile.approvalStatus !== 'changes_requested' && profile.approvalStatus !== 'rejected',
-  );
-  const notSuspendedOrRestricted = Boolean(
-    profile && profile.status !== 'suspended' && profile.status !== 'disabled' && !hasActiveFullRestriction,
-  );
-  const uidConsistent = Boolean(
-    profileExists &&
-      profile!.uid === docId &&
-      (!privateProfile || !privateProfile.uid || privateProfile.uid === docId),
+    params.firebaseEmailVerified !== undefined
+      ? params.firebaseEmailVerified
+      : profile?.emailVerified === true,
   );
 
-  // Check monthly activation fee requirement if enabled
-  const activationRequired = Boolean(membershipSettings?.activationRequired && !isLegacy);
-  let activationFeeSatisfied = true;
-  let activationFeeDetail = 'Monthly activation not required (disabled or legacy account).';
-  if (activationRequired && membershipSettings) {
-    const eff = computeEffectiveMembershipStatus(
-      membership,
-      membershipSettings,
-      profile?.registrationSubmittedAt || undefined,
-    );
-    activationFeeSatisfied = eff.hasAccess;
-    activationFeeDetail = eff.hasAccess
-      ? `Activation fee satisfied (${eff.status}).`
-      : `Activation fee pending (${membershipSettings.currency} ${membershipSettings.monthlyFee}/month · ${eff.status}).`;
-  }
+  const displayNameOk = Boolean(profile && (profile.displayName || '').trim().length >= 2);
+  const emailOk = Boolean(profile && (isLegacy || (profile.email || '').includes('@')));
+  const basicIdentityOk = uidConsistent && displayNameOk && emailOk;
 
-  const backendEligible = Boolean(
-    profileExists &&
-      uidConsistent &&
-      emailVerified &&
-      fiveStagesDone &&
-      noCorrectionsOrRejection &&
-      notSuspendedOrRestricted &&
-      activationFeeSatisfied,
+  const termsAccepted = Boolean(isLegacy || profile?.termsAccepted === true);
+  const privacyAccepted = Boolean(isLegacy || profile?.privacyAccepted === true);
+  const termsMetaOk = Boolean(
+    isLegacy ||
+      (profile?.termsVersion && profile?.termsAcceptedAt) ||
+      policyDocs.termsExists,
   );
+  const privacyMetaOk = Boolean(
+    isLegacy ||
+      (profile?.privacyVersion && profile?.privacyAcceptedAt) ||
+      policyDocs.privacyExists,
+  );
+  const policiesAccepted = termsAccepted && privacyAccepted && termsMetaOk && privacyMetaOk;
 
-  const checks: ActivationCheckItem[] = [
+  const notSuspended = Boolean(
+    profile && profile.status !== 'suspended' && profile.status !== 'disabled',
+  );
+  const notRejected = Boolean(profile && profile.approvalStatus !== 'rejected');
+  const noSecurityRestriction = notSuspended && notRejected && !hasActiveFullRestriction;
+
+  const essentialChecks: ActivationCheckItem[] = [
     {
       key: 'firebase_account',
-      label: 'Firebase account created',
+      label: '1. Firebase Authentication Account',
       category: 'Identity',
-      passed: uidValid && profileExists,
+      passed: uidConsistent,
       required: true,
       adminResolvable: false,
-      detail: uidValid && profileExists ? `UID ${docId} registered in Authentication & Firestore.` : 'Account record missing or invalid UID.',
+      detail: uidConsistent
+        ? `UID ${docId} verified and consistent across records.`
+        : !uidValid
+          ? 'Invalid authenticated UID format.'
+          : !docUidMatches
+            ? `UID mismatch between auth (${docId}) and profile (${profile?.uid || 'missing'}).`
+            : `Private profile UID mismatch (${privateProfile?.uid || 'unknown'}).`,
+      timestampIso: profile?.registrationSubmittedAt || undefined,
     },
     {
       key: 'email_verified',
-      label: 'Email address verified',
+      label: '2. Email Address Verified',
       category: 'Identity',
       passed: emailVerified,
       required: true,
       adminResolvable: false,
       detail: emailVerified
-        ? 'Email address confirmed via Firebase Authentication.'
-        : 'Client must open their Firebase verification email link. Cannot be falsely overridden.',
+        ? 'Verified via Firebase Authentication.'
+        : 'Client must open the verification link sent to their email address.',
       timestampIso: profile?.emailVerifiedAt || undefined,
     },
     {
-      key: 'five_stages_complete',
-      label: 'All 5 registration stages completed',
-      category: 'Registration',
-      passed: fiveStagesDone,
+      key: 'basic_identity',
+      label: '3. Basic Client Identity Saved',
+      category: 'Identity',
+      passed: basicIdentityOk,
       required: true,
-      adminResolvable: false,
-      detail: fiveStagesDone
-        ? `Submitted (${getRegistrationReference(profile)}).`
-        : `Incomplete (onboarding step ${profile?.onboardingStep || 1} of 5).`,
+      adminResolvable: true,
+      detail: basicIdentityOk
+        ? `Main profile users/${docId} contains required name and email.`
+        : !profile
+          ? `Main profile document users/${docId} not found.`
+          : 'Full name or email address missing in main user document.',
       timestampIso: profile?.registrationSubmittedAt || undefined,
     },
     {
-      key: 'personal_info',
-      label: 'Personal information verified present',
-      category: 'Registration',
-      passed: personalInfoOk,
-      required: true,
-      adminResolvable: true,
-      detail: personalInfoOk
-        ? `${profile?.displayName} · ${profile?.country || 'Country set'}${profile?.handle ? ` · @${profile.handle}` : ''}`
-        : 'Missing full legal name, country, city/region, or username.',
-    },
-    {
-      key: 'phone_validation',
-      label: 'Phone number validation',
-      category: 'Registration',
-      passed: phoneValid,
-      required: true,
-      adminResolvable: true,
-      detail: isLegacy && !privateProfile?.phone
-        ? 'Legacy account exempted.'
-        : phoneValid
-          ? `Valid phone recorded (${privateProfile?.phone}).`
-          : privateProfile?.phone
-            ? `Invalid phone format (${privateProfile.phone}). Must contain 8–15 digits.`
-            : 'No private phone number found in users/{uid}/private/profile.',
-    },
-    {
-      key: 'firestore_profile',
-      label: 'Firestore client profile saved',
-      category: 'Registration',
-      passed: profileExists,
-      required: true,
-      adminResolvable: true,
-      detail: profileExists
-        ? `users/${docId} exists${privateProfile ? ' with private/profile record.' : ' (private/profile missing).'}`
-        : `Firestore document users/${docId} does not exist.`,
-    },
-    {
-      key: 'terms_accepted',
-      label: 'Terms & Conditions accepted',
+      key: 'policies_accepted',
+      label: '4. Terms & Privacy Accepted',
       category: 'Policies',
-      passed: termsAccepted,
-      required: true,
-      adminResolvable: true,
-      detail: termsAccepted
-        ? policyDocs.termsExists
-          ? 'Accepted and backed by immutable TP-GEN-001 record.'
-          : 'Accepted on client profile (audit record can be repaired).'
-        : 'Missing Terms & Conditions acceptance.',
-      timestampIso: termsAt || undefined,
-    },
-    {
-      key: 'privacy_accepted',
-      label: 'Privacy Policy accepted',
-      category: 'Policies',
-      passed: privacyAccepted,
-      required: true,
-      adminResolvable: true,
-      detail: privacyAccepted
-        ? policyDocs.privacyExists
-          ? 'Accepted and backed by immutable TP-GEN-002 record.'
-          : 'Accepted on client profile (audit record can be repaired).'
-        : 'Missing Privacy Policy acceptance.',
-      timestampIso: privacyAt || undefined,
-    },
-    {
-      key: 'policy_metadata',
-      label: 'Policy timestamps & versions recorded',
-      category: 'Policies',
-      passed: policyMetadataOk,
-      required: true,
-      adminResolvable: true,
-      detail: isLegacy && (!termsVersion || !privacyVersion)
-        ? 'Legacy account accepted under prior policy terms.'
-        : policyMetadataOk
-          ? `Terms v${termsVersion} · Privacy v${privacyVersion}`
-          : 'Missing version or acceptance timestamp metadata.',
-    },
-    {
-      key: 'admin_approval',
-      label: 'Administrator approval',
-      category: 'Governance',
-      passed: adminApproved,
-      required: true,
-      adminResolvable: true,
-      detail: adminApproved
-        ? isLegacy
-          ? 'Legacy approved client account.'
-          : `Approved${profile?.approvedBy ? ` by ${profile.approvedBy}` : ''}.`
-        : `Current approval status: ${profile?.approvalStatus || 'pending'}.`,
-      timestampIso: profile?.approvedAt || undefined,
-    },
-    {
-      key: 'no_corrections_or_rejection',
-      label: 'No outstanding corrections or rejection',
-      category: 'Governance',
-      passed: noCorrectionsOrRejection,
-      required: true,
-      adminResolvable: true,
-      detail: noCorrectionsOrRejection
-        ? 'No open correction request or rejection.'
-        : profile?.approvalStatus === 'rejected'
-          ? `Rejected: ${profile?.rejectionReason || 'See review notes.'}`
-          : `Corrections requested: ${profile?.correctionRequest?.instructions || 'Pending client resubmission.'}`,
-    },
-    {
-      key: 'no_suspension_or_restriction',
-      label: 'No suspension or blocking restriction',
-      category: 'Governance',
-      passed: notSuspendedOrRestricted,
-      required: true,
-      adminResolvable: true,
-      detail: notSuspendedOrRestricted
-        ? 'Account standing is clear.'
-        : hasActiveFullRestriction
-          ? `Active compliance restriction: ${restrictionReason || 'See Policy & Compliance.'}`
-          : `Account status is ${profile?.status}.`,
-    },
-    {
-      key: 'backend_eligibility',
-      label: 'Backend account & activation eligibility',
-      category: 'Security',
-      passed: backendEligible,
+      passed: policiesAccepted,
       required: true,
       adminResolvable: false,
-      detail: !activationFeeSatisfied
-        ? activationFeeDetail
-        : backendEligible
-          ? `${params.backendVerified ? 'Server-verified eligible.' : 'Ready for server verification.'} ${activationFeeDetail}`
-          : 'Resolve all outstanding identity, registration, policy, or restriction checks.',
+      detail: policiesAccepted
+        ? policyDocs.termsExists && policyDocs.privacyExists
+          ? 'Immutable policy acceptance records verified with versions and timestamps.'
+          : 'Terms and Privacy Policy accepted with recorded versions and timestamps.'
+        : 'Terms and Privacy Policy acceptance with version and timestamp is missing.',
+      timestampIso:
+        profile?.termsAcceptedAt ||
+        policyDocs.termsAt ||
+        profile?.privacyAcceptedAt ||
+        policyDocs.privacyAt ||
+        undefined,
     },
     {
-      key: 'uid_consistency',
-      label: 'Authenticated & profile UID consistency',
+      key: 'no_security_restriction',
+      label: '5. No Security Restriction or Suspension',
       category: 'Security',
-      passed: uidConsistent,
+      passed: noSecurityRestriction,
       required: true,
-      adminResolvable: false,
-      detail: uidConsistent
-        ? `Document ID, profile UID, and private profile UID match (${docId}).`
-        : 'UID mismatch detected between document path and saved profile payload.',
+      adminResolvable: true,
+      detail: !notSuspended
+        ? `Account is currently ${profile?.status || 'suspended'}.`
+        : !notRejected
+          ? 'Account registration was rejected.'
+          : hasActiveFullRestriction
+            ? `Active security restriction: ${restrictionReason || 'compliance hold'}.`
+            : 'No active suspension or security restriction.',
     },
   ];
 
-  const failedChecks = checks.filter((c) => c.required && !c.passed).map((c) => c.key);
+  // Separate Post-Activation Review items (NEVER block basic workplace access)
+  const detailedComplete = Boolean(
+    profile &&
+      (profile.country || '').trim().length >= 2 &&
+      (profile.city || '').trim().length >= 1 &&
+      (profile.handle || '').trim().length >= 2,
+  );
+  const phoneProvided = isValidPhoneNumber(privateProfile?.phone);
+  const phoneVerStatus =
+    profile?.phoneVerified || profile?.phoneVerificationStatus === 'verified'
+      ? 'verified'
+      : profile?.phoneVerificationStatus || 'unverified';
+  const docsStatus = profile?.supportingDocsStatus || 'not_required';
+  const adminReviewStatus =
+    profile?.postActivationReviewStatus ||
+    (isLegacy || profile?.approvalStatus === 'approved' ? 'completed' : 'pending');
+
+  const postActivationChecks: ActivationCheckItem[] = [
+    {
+      key: 'detailed_profile',
+      label: 'Detailed Profile Completeness',
+      category: 'Post-Activation Review',
+      passed: detailedComplete,
+      required: false,
+      adminResolvable: false,
+      status: detailedComplete ? 'complete' : 'incomplete',
+      detail: detailedComplete
+        ? 'Country, city, and username completed.'
+        : 'Optional details can be completed inside the client workplace.',
+    },
+    {
+      key: 'phone_provided',
+      label: 'Private Phone Record',
+      category: 'Post-Activation Review',
+      passed: phoneProvided,
+      required: false,
+      adminResolvable: false,
+      status: phoneProvided ? 'provided' : 'missing',
+      detail: phoneProvided
+        ? 'Phone number saved in private profile.'
+        : privateProfile
+          ? 'Phone number not yet provided (optional for basic access).'
+          : 'Private profile not created yet (optional until payout/sensitive services).',
+    },
+    {
+      key: 'phone_verification',
+      label: 'Phone Verification (Sensitive Services)',
+      category: 'Post-Activation Review',
+      passed: phoneVerStatus === 'verified',
+      required: false,
+      adminResolvable: true,
+      status: phoneVerStatus,
+      detail:
+        phoneVerStatus === 'verified'
+          ? 'Phone number verified by administration.'
+          : 'Required before sensitive actions such as withdrawals/payouts.',
+    },
+    {
+      key: 'supporting_documents',
+      label: 'Supporting Documents',
+      category: 'Post-Activation Review',
+      passed: docsStatus === 'not_required' || docsStatus === 'verified',
+      required: false,
+      adminResolvable: true,
+      status: docsStatus,
+      detail:
+        docsStatus === 'not_required'
+          ? 'No supporting documents currently required.'
+          : docsStatus === 'verified'
+            ? 'Supporting documents verified.'
+            : `Document status: ${docsStatus}.`,
+    },
+    {
+      key: 'admin_review',
+      label: 'Administrator Post-Activation Review',
+      category: 'Post-Activation Review',
+      passed: adminReviewStatus === 'completed' || isLegacy || profile?.approvalStatus === 'approved',
+      required: false,
+      adminResolvable: true,
+      status: adminReviewStatus,
+      detail:
+        adminReviewStatus === 'completed' || isLegacy || profile?.approvalStatus === 'approved'
+          ? 'Post-activation administrator review completed.'
+          : 'Routine review occurs after activation without blocking workplace entry.',
+      timestampIso: profile?.postActivationReviewedAt || profile?.approvedAt || undefined,
+    },
+  ];
+
+  const failedChecks = essentialChecks
+    .filter((c) => !c.passed)
+    .map((c) => c.key as EssentialActivationCheckKey);
+
   const lifecycleStatus = computeAccountLifecycleStatus({
-    accountExists: profileExists,
+    accountExists: Boolean(profile?.uid),
     emailVerified,
-    registrationComplete: fiveStagesDone,
-    adminApproved,
-    activationSatisfied: activationFeeSatisfied,
-    notSuspended: notSuspendedOrRestricted,
-    notRejected: profile?.approvalStatus !== 'rejected',
+    basicIdentitySaved: basicIdentityOk,
+    policiesAccepted,
+    registrationComplete: Boolean(profile?.onboardingComplete),
+    adminApproved:
+      Boolean(profile && (profile.role !== 'client' || isLegacy || profile.approvalStatus === 'approved')),
+    notSuspended: notSuspended && !hasActiveFullRestriction,
+    notRejected,
     approvalStatus: profile?.approvalStatus,
+    storedLifecycleStatus: profile?.accountLifecycleStatus,
+    postActivationReviewStatus: profile?.postActivationReviewStatus,
+    isLegacy,
   });
 
-  // Eligible for admin activation action when all non-admin checks pass (or only admin_approval remains)
-  const nonApprovalFails = failedChecks.filter((k) => k !== 'admin_approval');
-  const eligibleForActivation = Boolean(
-    nonApprovalFails.length === 0 && uidConsistent && emailVerified && fiveStagesDone && notSuspendedOrRestricted,
-  );
+  const eligibleForAutoActivation =
+    failedChecks.length === 0 &&
+    noSecurityRestriction &&
+    lifecycleStatus !== 'CORRECTION_REQUIRED';
 
   return {
     uid: docId,
     lifecycleStatus,
-    eligibleForActivation,
-    passedCount: checks.filter((c) => c.passed).length,
-    totalCount: checks.length,
+    eligibleForActivation: eligibleForAutoActivation,
+    eligibleForAutoActivation,
+    uidConsistent,
+    passedCount: essentialChecks.filter((c) => c.passed).length,
+    totalCount: essentialChecks.length,
     failedChecks,
-    checks,
+    essentialChecks,
+    postActivationChecks,
+    checks: [...essentialChecks, ...postActivationChecks],
     evaluatedAtIso: new Date().toISOString(),
     backendVerified: Boolean(params.backendVerified),
   };
 }
 
 /**
- * Loads full real Firestore context for an individual client so admins inspect actual production data.
+ * Loads live Firestore documents needed to inspect a client's 5 essential checks
+ * and post-activation review state.
+ * Fixes:
+ * 1) Uses double-underscore `__` policyAcceptances doc ID (with safe single-underscore fallback).
+ * 2) Queries clientRestrictions using `clientUid` (matching actual schema).
+ * 3) Treats users/{uid}/private/profile as optional rather than fatal.
  */
 export async function loadClientActivationBundle(clientUid: string): Promise<{
   profile: UserProfile | null;
   privateProfile: UserPrivateProfile | null;
-  policyDocs: { termsExists: boolean; privacyExists: boolean; termsVersion?: string; privacyVersion?: string; termsAt?: string; privacyAt?: string };
+  policyDocs: {
+    termsExists: boolean;
+    privacyExists: boolean;
+    termsVersion?: string;
+    privacyVersion?: string;
+    termsAt?: string;
+    privacyAt?: string;
+  };
   membership: ClientMembershipRecord | null;
   membershipSettings: MembershipSettings;
   hasActiveFullRestriction: boolean;
   restrictionReason?: string;
   links: WorkplaceAccessLinkRecord[];
 }> {
-  const [userSnap, privSnap, termsSnap, privacySnap, memSnap, memSettings, restSnap, linksSnap] =
+  const [userSnap, privSnap, memSnap, memSettings, restSnap, linksSnap] =
     await Promise.all([
       getDoc(doc(db, 'users', clientUid)).catch(() => null),
       getDoc(doc(db, 'users', clientUid, 'private', 'profile')).catch(() => null),
-      getDoc(doc(db, 'policyAcceptances', `${clientUid}_TP-GEN-001_${POLICY_DEFAULT_VERSION}`)).catch(() => null),
-      getDoc(doc(db, 'policyAcceptances', `${clientUid}_TP-GEN-002_${POLICY_DEFAULT_VERSION}`)).catch(() => null),
       getDoc(doc(db, 'clientMemberships', clientUid)).catch(() => null),
       loadMembershipSettings(),
       getDocs(
-        query(collection(db, 'clientRestrictions'), where('userId', '==', clientUid), limit(20)),
+        query(collection(db, 'clientRestrictions'), where('clientUid', '==', clientUid), limit(20)),
       ).catch(() => null),
       getDocs(
         query(collection(db, 'workplaceAccessLinks'), where('clientUid', '==', clientUid), limit(30)),
       ).catch(() => null),
     ]);
 
+  const profile = userSnap && userSnap.exists() ? (userSnap.data() as UserProfile) : null;
+  const termsVersion = profile?.termsVersion || POLICY_DEFAULT_VERSION;
+  const privacyVersion = profile?.privacyVersion || POLICY_DEFAULT_VERSION;
+
+  // Read policy acceptances using canonical double-underscore doc ID (with legacy fallback)
+  const [termsPrimary, privacyPrimary] = await Promise.all([
+    getDoc(doc(db, 'policyAcceptances', buildAcceptanceDocId(clientUid, 'TP-GEN-001', termsVersion))).catch(() => null),
+    getDoc(doc(db, 'policyAcceptances', buildAcceptanceDocId(clientUid, 'TP-GEN-002', privacyVersion))).catch(() => null),
+  ]);
+
+  let termsSnap = termsPrimary && termsPrimary.exists() ? termsPrimary : null;
+  let privacySnap = privacyPrimary && privacyPrimary.exists() ? privacyPrimary : null;
+
+  if (!termsSnap) {
+    const legacyTerms = await getDoc(
+      doc(db, 'policyAcceptances', `${clientUid}_TP-GEN-001_${termsVersion}`),
+    ).catch(() => null);
+    if (legacyTerms && legacyTerms.exists()) termsSnap = legacyTerms;
+  }
+  if (!privacySnap) {
+    const legacyPrivacy = await getDoc(
+      doc(db, 'policyAcceptances', `${clientUid}_TP-GEN-002_${privacyVersion}`),
+    ).catch(() => null);
+    if (legacyPrivacy && legacyPrivacy.exists()) privacySnap = legacyPrivacy;
+  }
+
   let hasActiveFullRestriction = false;
   let restrictionReason: string | undefined;
   if (restSnap) {
     for (const d of restSnap.docs) {
-      const data = d.data() as { status?: string; clientVisibleReason?: string };
-      if (data.status && !['lifted', 'resolved', 'cleared', 'expired'].includes(data.status)) {
-        if (['account_suspended', 'account_banned', 'permanent_ban', 'temporary_suspension'].includes(data.status)) {
-          hasActiveFullRestriction = true;
-          restrictionReason = data.clientVisibleReason || data.status;
-          break;
-        }
+      const data = d.data() as { active?: boolean; status?: string; clientVisibleReason?: string };
+      if (data.active !== false && data.status && BLOCKING_RESTRICTION_STATUSES.has(data.status)) {
+        hasActiveFullRestriction = true;
+        restrictionReason = data.clientVisibleReason || data.status;
+        break;
       }
     }
   }
 
-  const termsData = termsSnap && termsSnap.exists() ? (termsSnap.data() as { version?: string; acceptedAtIso?: string }) : null;
-  const privacyData = privacySnap && privacySnap.exists() ? (privacySnap.data() as { version?: string; acceptedAtIso?: string }) : null;
+  const termsData = termsSnap
+    ? (termsSnap.data() as { policyVersion?: string; version?: string; status?: string; acceptedAt?: unknown; acceptedAtIso?: string })
+    : null;
+  const privacyData = privacySnap
+    ? (privacySnap.data() as { policyVersion?: string; version?: string; status?: string; acceptedAt?: unknown; acceptedAtIso?: string })
+    : null;
 
   const links: WorkplaceAccessLinkRecord[] = linksSnap
     ? linksSnap.docs
@@ -459,15 +491,15 @@ export async function loadClientActivationBundle(clientUid: string): Promise<{
     : [];
 
   return {
-    profile: userSnap && userSnap.exists() ? (userSnap.data() as UserProfile) : null,
+    profile,
     privateProfile: privSnap && privSnap.exists() ? (privSnap.data() as UserPrivateProfile) : null,
     policyDocs: {
-      termsExists: Boolean(termsData),
-      privacyExists: Boolean(privacyData),
-      termsVersion: termsData?.version,
-      privacyVersion: privacyData?.version,
-      termsAt: termsData?.acceptedAtIso,
-      privacyAt: privacyData?.acceptedAtIso,
+      termsExists: Boolean(termsData && (termsData.status === 'accepted' || !termsData.status)),
+      privacyExists: Boolean(privacyData && (privacyData.status === 'accepted' || !privacyData.status)),
+      termsVersion: termsData?.policyVersion || termsData?.version,
+      privacyVersion: privacyData?.policyVersion || privacyData?.version,
+      termsAt: extractPolicyTimestamp(termsData),
+      privacyAt: extractPolicyTimestamp(privacyData),
     },
     membership: memSnap && memSnap.exists() ? (memSnap.data() as ClientMembershipRecord) : null,
     membershipSettings: memSettings,
@@ -478,8 +510,209 @@ export async function loadClientActivationBundle(clientUid: string): Promise<{
 }
 
 /**
- * Triggers server-side activation validation then atomically activates the account in Firestore
- * ONLY if every mandatory requirement passed independently on the backend.
+ * Self-service automatic activation once the 5 essential checks succeed.
+ * Calls POST /api/activation/auto-activate which validates all 5 checks against live Firestore
+ * and Firebase Auth claims, and commits ACTIVE_REVIEW_PENDING (never ACTIVE_VERIFIED).
+ */
+export async function autoActivateClientAccount(params: {
+  uid: string;
+  email: string;
+  profile: UserProfile;
+}): Promise<{
+  activated: boolean;
+  alreadyActive?: boolean;
+  lifecycleStatus?: string;
+  activatedAtIso?: string;
+  failedChecks?: string[];
+  error?: string;
+}> {
+  try {
+    const res = await authedFetch('/api/activation/auto-activate', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      activated?: boolean;
+      alreadyActive?: boolean;
+      committedOnServer?: boolean;
+      lifecycleStatus?: string;
+      activatedAtIso?: string;
+      failedChecks?: string[];
+      error?: string;
+    };
+
+    if (!res.ok || !data.activated) {
+      return {
+        activated: false,
+        lifecycleStatus: data.lifecycleStatus,
+        failedChecks: data.failedChecks || [],
+        error: data.error || 'Account is not yet eligible for automatic activation.',
+      };
+    }
+
+    const nowIso = data.activatedAtIso || new Date().toISOString();
+
+    // If server REST commit did not complete, fall back to rules-enforced client update
+    // (Firestore Tier 2A-AutoActivate enforces identical constraints: email_verified, ownership, ACTIVE_REVIEW_PENDING only).
+    if (!data.alreadyActive && !data.committedOnServer) {
+      const history = appendHistoryEntry(params.profile.registrationHistory, {
+        stage: 'active_review_pending',
+        title: 'Account automatically activated',
+        detail: 'All five essential activation checks passed. Basic workplace access granted pending post-activation review.',
+        actorEmail: params.email,
+        timestampIso: nowIso,
+      });
+      await updateDoc(doc(db, 'users', params.uid), {
+        accountLifecycleStatus: 'ACTIVE_REVIEW_PENDING',
+        activatedAt: nowIso,
+        workplaceAccessGrantedAt: nowIso,
+        emailVerified: true,
+        emailVerifiedAt: params.profile.emailVerifiedAt || nowIso,
+        onboardingComplete: true,
+        postActivationReviewStatus: params.profile.postActivationReviewStatus || 'pending',
+        policyAcceptancesVerifiedAt: nowIso,
+        registrationHistory: history,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    // Create a welcome notification idempotently (non-blocking)
+    if (!data.alreadyActive) {
+      try {
+        const notifId = `ntf_welcome_${params.uid}`.slice(0, 160);
+        await setDoc(doc(db, 'notifications', notifId), {
+          id: notifId,
+          userId: params.uid,
+          targetRole: 'user',
+          title: 'Welcome to TASKPAY.COM!',
+          message:
+            'Your account is now active and ready to use. Routine post-activation review will occur in the background without interrupting basic workplace access.',
+          category: 'system',
+          read: false,
+          createdBy: 'system',
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-blocking welcome notification
+      }
+    }
+
+    purgeStaleRegistrationStorage(params.uid);
+
+    return {
+      activated: true,
+      alreadyActive: Boolean(data.alreadyActive),
+      lifecycleStatus: data.lifecycleStatus || 'ACTIVE_REVIEW_PENDING',
+      activatedAtIso: nowIso,
+    };
+  } catch (err) {
+    return {
+      activated: false,
+      error: err instanceof Error ? err.message : 'Network error during automatic activation.',
+    };
+  }
+}
+
+/**
+ * Authorised backend transition for Post-Activation Client Review actions.
+ */
+export async function performAdminPostActivationTransition(params: {
+  actor: { uid: string; email: string };
+  client: UserProfile;
+  action:
+    | 'verify_review'
+    | 'request_info'
+    | 'verify_phone'
+    | 'reject_phone'
+    | 'update_docs'
+    | 'request_corrections'
+    | 'suspend'
+    | 'reinstate'
+    | 'recover_legacy';
+  note?: string;
+  requestedItems?: string[];
+  docsStatus?: 'not_required' | 'pending' | 'submitted' | 'verified' | 'rejected';
+}): Promise<{ ok: boolean; lifecycleStatus: string; message: string }> {
+  const res = await authedFetch('/api/activation/admin-transition', {
+    method: 'POST',
+    body: JSON.stringify({
+      clientUid: params.client.uid,
+      action: params.action,
+      note: (params.note || '').trim().slice(0, 500),
+      requestedItems: params.requestedItems,
+      docsStatus: params.docsStatus,
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    lifecycleStatus?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || 'Failed to apply authorised status transition.');
+  }
+
+  // Record immutable audit log + client notification (non-blocking if notification already handled)
+  try {
+    const batch = writeBatch(db);
+    attachAuditLog(batch, {
+      actorUid: params.actor.uid,
+      actorEmail: params.actor.email,
+      action: `POST_ACTIVATION_${params.action.toUpperCase()}`,
+      targetType: 'client_activation',
+      targetId: params.client.uid,
+      summary: `Admin action "${params.action}" on ${params.client.displayName} (${getRegistrationReference(params.client)}) -> lifecycle=${data.lifecycleStatus || 'unchanged'}.`,
+      previousValue: `lifecycle=${params.client.accountLifecycleStatus || params.client.approvalStatus || 'pending'}`,
+      newValue: `lifecycle=${data.lifecycleStatus || 'updated'}`,
+      reason: (params.note || params.action).trim().slice(0, 400),
+      result: 'success',
+      relatedRecordId: params.client.uid,
+    });
+
+    if (
+      params.action === 'verify_review' ||
+      params.action === 'request_info' ||
+      params.action === 'request_corrections' ||
+      params.action === 'verify_phone' ||
+      params.action === 'suspend' ||
+      params.action === 'reinstate'
+    ) {
+      const notifId = `ntf_par_${params.client.uid}_${Date.now().toString(36)}`.slice(0, 160);
+      const titles: Record<string, string> = {
+        verify_review: 'Account Post-Activation Review Completed',
+        request_info: 'Additional Profile Information Requested',
+        request_corrections: 'Account Correction Requested',
+        verify_phone: 'Phone Number Verified',
+        suspend: 'Account Access Restricted',
+        reinstate: 'Account Reinstated',
+      };
+      batch.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        userId: params.client.uid,
+        targetRole: 'user',
+        title: titles[params.action] || 'Account Review Update',
+        message: (params.note || `Your account review status has been updated (${params.action.replace(/_/g, ' ')}).`).slice(0, 400),
+        category: params.action === 'suspend' ? 'security' : 'system',
+        read: false,
+        createdBy: params.actor.email.slice(0, 160),
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch {
+    // Non-blocking audit/notification write after committed server transition
+  }
+
+  return {
+    ok: true,
+    lifecycleStatus: data.lifecycleStatus || 'ACTIVE_REVIEW_PENDING',
+    message: `Account updated successfully (${data.lifecycleStatus || params.action}).`,
+  };
+}
+
+/**
+ * Triggers server-side activation validation then completes review to ACTIVE_VERIFIED
+ * once all 5 essential requirements pass independently on the backend.
  */
 export async function activateClientViaBackend(params: {
   actor: { uid: string; email: string };
@@ -503,16 +736,16 @@ export async function activateClientViaBackend(params: {
   if (!res.ok || !data.approved) {
     return {
       activated: false,
-      message: data.error || 'Account did not satisfy all mandatory activation requirements.',
+      message: data.error || 'Account did not satisfy all five essential activation requirements.',
       failedChecks: data.failedChecks || [],
     };
   }
 
   const nowIso = data.activatedAtIso || new Date().toISOString();
   const history = appendHistoryEntry(params.client.registrationHistory, {
-    stage: 'activated',
-    title: 'Account Activated (Backend Verified)',
-    detail: `Activated by ${params.actor.email}. All 14 mandatory requirements verified on server. Receipt: ${(data.receipt || '').slice(0, 12)}.`,
+    stage: 'active_verified',
+    title: 'Account Verified (Backend Confirmed)',
+    detail: `Verified by ${params.actor.email}. All five essential requirements confirmed on server. Receipt: ${(data.receipt || '').slice(0, 12)}.`,
     actorEmail: params.actor.email,
     timestampIso: nowIso,
   });
@@ -521,12 +754,17 @@ export async function activateClientViaBackend(params: {
   batch.update(doc(db, 'users', params.client.uid), {
     approvalStatus: 'approved',
     status: 'active',
-    accountLifecycleStatus: 'ACTIVE',
+    accountLifecycleStatus: 'ACTIVE_VERIFIED',
+    postActivationReviewStatus: 'completed',
+    postActivationReviewedAt: nowIso,
+    postActivationReviewedBy: params.actor.email.slice(0, 160),
     approvedAt: params.client.approvedAt || nowIso,
     approvedBy: params.client.approvedBy || params.actor.email.slice(0, 160),
-    workplaceAccessGrantedAt: nowIso,
+    activatedAt: params.client.activatedAt || nowIso,
+    workplaceAccessGrantedAt: params.client.workplaceAccessGrantedAt || nowIso,
     correctionRequest: null,
-    statusReason: (params.note || 'Activated after full backend verification').trim().slice(0, 400),
+    missingInfoRequest: null,
+    statusReason: (params.note || 'Verified after backend check of five essential requirements').trim().slice(0, 400),
     registrationHistory: history,
     updatedAt: serverTimestamp(),
   });
@@ -536,9 +774,9 @@ export async function activateClientViaBackend(params: {
     id: notifId,
     userId: params.client.uid,
     targetRole: 'user',
-    title: 'Welcome to TASKPAY.COM!',
+    title: 'Account Verification Complete',
     message:
-      'Your client account has been successfully verified and approved. Your workplace is now active. You can now access your client dashboard and available services.',
+      'Your post-activation review is complete and your TASKPAY.COM account is now fully verified.',
     category: 'system',
     read: false,
     createdBy: params.actor.email.slice(0, 160),
@@ -551,10 +789,10 @@ export async function activateClientViaBackend(params: {
     action: 'ACTIVATE_CLIENT_ACCOUNT',
     targetType: 'client_activation',
     targetId: params.client.uid,
-    summary: `Activated ${params.client.displayName} (${getRegistrationReference(params.client)}) after server verified all mandatory requirements. Receipt ${(data.receipt || '').slice(0, 12)}.`,
+    summary: `Verified ${params.client.displayName} (${getRegistrationReference(params.client)}) after server verified the 5 essential requirements. Receipt ${(data.receipt || '').slice(0, 12)}.`,
     previousValue: `lifecycle=${params.client.accountLifecycleStatus || params.client.approvalStatus || 'pending'}`,
-    newValue: 'lifecycle=ACTIVE, status=active, approval=approved',
-    reason: (params.note || 'All activation checks passed').trim().slice(0, 400),
+    newValue: 'lifecycle=ACTIVE_VERIFIED, status=active, approval=approved',
+    reason: (params.note || 'All essential checks passed').trim().slice(0, 400),
     result: 'success',
     relatedRecordId: params.client.uid,
   });
@@ -562,7 +800,7 @@ export async function activateClientViaBackend(params: {
   await batch.commit();
   return {
     activated: true,
-    message: 'Client account verified and activated successfully. Workplace access is now ACTIVE.',
+    message: 'Client account verified successfully. Status is now ACTIVE_VERIFIED.',
   };
 }
 
@@ -600,10 +838,14 @@ export async function repairEligibleProfileIssues(params: {
     userPatch.privacyAcceptedAt = params.client.privacyAcceptedAt || params.client.registrationSubmittedAt || nowIso;
     repaired.push('Normalized Privacy acceptance metadata');
   }
+  if (params.client.emailVerified && params.client.termsAccepted && params.client.privacyAccepted && !params.client.recoveryMigratedAt) {
+    userPatch.recoveryMigratedAt = nowIso;
+    repaired.push('Marked legacy record checked for recovery');
+  }
 
   if (Object.keys(userPatch).length > 0) {
     userPatch.registrationHistory = appendHistoryEntry(params.client.registrationHistory, {
-      stage: params.client.approvalStatus || 'pending',
+      stage: params.client.accountLifecycleStatus || params.client.approvalStatus || 'pending',
       title: 'Profile Metadata Repaired',
       detail: `${repaired.join('; ')} by ${params.actor.email}. Reason: ${cleanReason}`,
       actorEmail: params.actor.email,
@@ -628,7 +870,7 @@ export async function repairEligibleProfileIssues(params: {
       },
       { merge: true },
     );
-    repaired.push('Initialized missing private profile document');
+    repaired.push('Initialized optional private profile record');
   }
 
   if (repaired.length === 0) {
@@ -663,9 +905,9 @@ export async function recordAdminActivationException(params: {
   requirementKey: string;
   reason: string;
 }): Promise<void> {
-  const forbidden = new Set(['firebase_account', 'email_verified', 'uid_consistency', 'firestore_profile']);
+  const forbidden = new Set(['firebase_account', 'email_verified', 'uid_consistency', 'basic_identity', 'policies_accepted']);
   if (forbidden.has(params.requirementKey)) {
-    throw new Error('Firebase authentication, email verification, profile existence, and UID integrity cannot be bypassed via exception.');
+    throw new Error('Firebase authentication, email verification, basic identity, policy consent, and UID integrity cannot be bypassed via exception.');
   }
   const cleanReason = params.reason.trim();
   if (cleanReason.length < 8) {

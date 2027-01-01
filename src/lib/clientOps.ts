@@ -142,17 +142,17 @@ export async function updateClientStatusAtomic(params: {
 
   const history = appendHistoryEntry(params.client.registrationHistory, {
     stage:
-      lifecycleStatus === 'ACTIVE'
-        ? 'activated'
-        : lifecycleStatus === 'SUSPENDED'
-          ? 'suspended'
-          : lifecycleStatus === 'REJECTED'
-            ? 'rejected'
+      lifecycleStatus === 'ACTIVE_VERIFIED'
+        ? 'active_verified'
+        : lifecycleStatus === 'ACTIVE_REVIEW_PENDING'
+          ? 'active_review_pending'
+          : lifecycleStatus === 'SUSPENDED'
+            ? 'suspended'
             : lifecycleStatus === 'CORRECTION_REQUIRED'
               ? 'corrections_requested'
-              : lifecycleStatus === 'APPROVED'
-                ? 'approved_awaiting_activation'
-                : 'pending_admin_review',
+              : lifecycleStatus === 'ACTIVATION_READY'
+                ? 'activation_ready'
+                : 'pending_email_verification',
     title: params.actionCode.replace(/_/g, ' '),
     detail: cleanReason || `Account updated to lifecycle=${lifecycleStatus}.`,
     actorEmail: params.actor.email,
@@ -173,7 +173,7 @@ export async function updateClientStatusAtomic(params: {
     updates.approvedAt = nowIso;
     updates.approvedBy = params.actor.email.slice(0, 160);
     updates.correctionRequest = null;
-    if (lifecycleStatus === 'ACTIVE') {
+    if (lifecycleStatus === 'ACTIVE_VERIFIED' || lifecycleStatus === 'ACTIVE_REVIEW_PENDING') {
       updates.workplaceAccessGrantedAt = nowIso;
     }
   } else if (params.approvalStatus === 'rejected') {

@@ -112,6 +112,15 @@ export function WalletView({ onToast }: WalletViewProps) {
       onToast('error', 'Suspended accounts cannot submit withdrawals.');
       return;
     }
+    const isPhoneVerified =
+      Boolean(profile.phoneVerified) || profile.phoneVerificationStatus === 'verified';
+    if (!isPhoneVerified) {
+      onToast(
+        'error',
+        'Phone verification is required before submitting withdrawals. Add your phone number in Profile & Security for post-activation review.',
+      );
+      return;
+    }
 
     setSubmitting(true);
     const wdId = makeId('wd');
@@ -219,6 +228,12 @@ export function WalletView({ onToast }: WalletViewProps) {
               Minimum {formatUsd(BRAND.minWithdrawalUsd)} USD equivalent. Funds move to Pending immediately.
             </p>
           </div>
+
+          {!(profile?.phoneVerified || profile?.phoneVerificationStatus === 'verified') && (
+            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-200 leading-relaxed">
+              Phone verification is required before submitting withdrawals. Your workplace stays open — add your phone number in Profile &amp; Security to complete verification.
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-medium text-[#CBD5E1] mb-1">Amount (USD Base)</label>

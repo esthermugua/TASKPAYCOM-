@@ -68,10 +68,12 @@ import { AdminFinance } from './AdminFinance';
 import { AdminReports } from './AdminReports';
 import { NotificationsView } from '../shared/NotificationsView';
 import { GmailSupportView } from '../shared/GmailSupportView';
+import { PostActivationReviewAdmin } from './PostActivationReviewAdmin';
 
 type AdminDeskTab =
   | 'dashboard'
   | 'clients'
+  | 'post_activation_review'
   | 'registrations'
   | 'verification'
   | 'staff'
@@ -461,6 +463,7 @@ export function AdminWorkplace({
   }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, allowed: true },
     { id: 'clients', label: 'Client Management', icon: Users, allowed: canClients },
+    { id: 'post_activation_review', label: 'Post-Activation Review', icon: BadgeCheck, allowed: canClients },
     { id: 'registrations', label: 'Client Registrations', icon: ClipboardList, allowed: canClients },
     { id: 'verification', label: 'Account Verification', icon: BadgeCheck, allowed: canClients },
     { id: 'staff', label: 'Staff Management', icon: UserCog, allowed: true },
@@ -1024,6 +1027,10 @@ export function AdminWorkplace({
                 )}
               </div>
             </div>
+          )}
+
+          {tab === 'post_activation_review' && canClients && (
+            <PostActivationReviewAdmin onToast={onToast} />
           )}
 
           {tab === 'verification' && canClients && (

@@ -900,7 +900,7 @@ export function ClientRegistrationManagement({
 
             {actionModal.type === 'approve' && !actionModal.client.emailVerified && (
               <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
-                Note: This client has not verified their email address yet. Approving will record approval, but the account lifecycle will remain PENDING_EMAIL_VERIFICATION and Workplace access will remain locked until email verification is complete.
+                Note: This client has not verified their email address yet. Approving will record approval, but the account lifecycle will remain PENDING_EMAIL and Workplace access will remain locked until email verification is complete.
               </div>
             )}
 

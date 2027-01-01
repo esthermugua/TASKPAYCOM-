@@ -127,12 +127,16 @@ export function RegistrationSuccessPage({
     membershipSettings,
   });
 
+  const isActiveState =
+    computed.lifecycleStatus === 'ACTIVE_REVIEW_PENDING' ||
+    computed.lifecycleStatus === 'ACTIVE_VERIFIED';
+
   useEffect(() => {
-    if (uid && computed.workplaceGranted && computed.lifecycleStatus === 'ACTIVE' && onEnterWorkplace) {
+    if (uid && computed.workplaceGranted && isActiveState && onEnterWorkplace) {
       purgeStaleRegistrationStorage(uid);
       onEnterWorkplace();
     }
-  }, [uid, computed.workplaceGranted, computed.lifecycleStatus, onEnterWorkplace]);
+  }, [uid, computed.workplaceGranted, isActiveState, onEnterWorkplace]);
 
   const handleRefresh = async () => {
     setRefreshing(true);

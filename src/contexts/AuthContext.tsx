@@ -553,12 +553,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               return;
             }
             // Prevent a stale offline cache snapshot from regressing a server-confirmed
-            // completed or approved client back into onboarding Step 5.
+            // completed, activated, or approved client back into onboarding Step 5.
+            const prevActive =
+              latestKnownProfile?.accountLifecycleStatus === 'ACTIVE_REVIEW_PENDING' ||
+              latestKnownProfile?.accountLifecycleStatus === 'ACTIVE_VERIFIED' ||
+              latestKnownProfile?.accountLifecycleStatus === 'ACTIVE';
+            const nextActive =
+              data.accountLifecycleStatus === 'ACTIVE_REVIEW_PENDING' ||
+              data.accountLifecycleStatus === 'ACTIVE_VERIFIED' ||
+              data.accountLifecycleStatus === 'ACTIVE';
             const wouldRegress =
               docSnap.metadata.fromCache &&
               latestKnownProfile !== null &&
               ((latestKnownProfile.onboardingComplete && !data.onboardingComplete) ||
-                (latestKnownProfile.approvalStatus === 'approved' && data.approvalStatus !== 'approved'));
+                (latestKnownProfile.approvalStatus === 'approved' && data.approvalStatus !== 'approved') ||
+                (prevActive && !nextActive));
             if (!wouldRegress) {
               latestKnownProfile = data;
               setProfile(data);

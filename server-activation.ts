@@ -1,7 +1,9 @@
 import crypto from 'crypto';
 import type { Express, Request, Response } from 'express';
 import {
+  getFirebaseProjectId,
   getFirestoreBaseUrl,
+  getFirestoreDatabaseId,
   verifyCallerIsAdmin,
   verifyFirebaseBearerToken,
 } from './server-firebase-config';
@@ -16,6 +18,15 @@ const ACTIVATION_RECEIPT_SECRET =
   process.env.ACTIVATION_RECEIPT_SECRET || LINK_SIGNING_SECRET;
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{3,128}$/;
+const DEFAULT_POLICY_VERSION = '2.1';
+
+const BLOCKING_RESTRICTION_STATUSES = new Set([
+  'TEMPORARILY_RESTRICTED',
+  'SUSPENDED',
+  'PERMANENTLY_BANNED',
+  'UNDER_INVESTIGATION',
+  'FULL_LOCK',
+]);
 
 interface FirestoreValue {
   stringValue?: string;
@@ -23,9 +34,13 @@ interface FirestoreValue {
   integerValue?: string;
   doubleValue?: number;
   nullValue?: null;
+  timestampValue?: string;
+  arrayValue?: { values?: FirestoreValue[] };
+  mapValue?: { fields?: Record<string, FirestoreValue> };
 }
 
 interface FirestoreDoc {
+  name?: string;
   fields?: Record<string, FirestoreValue>;
 }
 
@@ -47,6 +62,18 @@ function getNum(fields: Record<string, FirestoreValue> | undefined, key: string)
 function isValidPhone(phone: string): boolean {
   const digits = phone.replace(/[^\d]/g, '');
   return digits.length >= 8 && digits.length <= 15;
+}
+
+function safeIdSegment(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+function buildPolicyAcceptanceDocId(uid: string, policyId: string, version: string): string {
+  return `${safeIdSegment(uid)}__${safeIdSegment(policyId)}__${safeIdSegment(version)}`;
+}
+
+function buildLegacyPolicyAcceptanceDocId(uid: string, policyId: string, version: string): string {
+  return `${safeIdSegment(uid)}_${safeIdSegment(policyId)}_${safeIdSegment(version)}`;
 }
 
 function sanitizeOrigin(rawOrigin: unknown, req: Request): string {
@@ -83,6 +110,48 @@ function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value).digest('hex');
 }
 
+function isActiveLifecycleStatus(status: string): boolean {
+  return status === 'ACTIVE_REVIEW_PENDING' || status === 'ACTIVE_VERIFIED' || status === 'ACTIVE';
+}
+
+function normalizeServerLifecycle(params: {
+  storedStatus: string;
+  accountStatus: string;
+  approvalStatus: string;
+  emailVerified: boolean;
+  basicIdentityOk: boolean;
+  policiesOk: boolean;
+  noRestriction: boolean;
+  isLegacy: boolean;
+  postReviewStatus: string;
+}): string {
+  if (!params.noRestriction || params.accountStatus === 'suspended' || params.accountStatus === 'disabled' || params.approvalStatus === 'rejected') {
+    return 'SUSPENDED';
+  }
+  if (params.approvalStatus === 'changes_requested' || params.storedStatus === 'CORRECTION_REQUIRED') {
+    return 'CORRECTION_REQUIRED';
+  }
+  if (params.isLegacy) {
+    return 'ACTIVE_VERIFIED';
+  }
+  if (!params.emailVerified) {
+    return 'PENDING_EMAIL';
+  }
+  if (params.storedStatus === 'ACTIVE_VERIFIED' || params.postReviewStatus === 'completed') {
+    return 'ACTIVE_VERIFIED';
+  }
+  if (params.storedStatus === 'ACTIVE_REVIEW_PENDING') {
+    return 'ACTIVE_REVIEW_PENDING';
+  }
+  if (params.storedStatus === 'ACTIVE') {
+    return params.approvalStatus === 'approved' ? 'ACTIVE_VERIFIED' : 'ACTIVE_REVIEW_PENDING';
+  }
+  if (params.basicIdentityOk && params.policiesOk) {
+    return 'ACTIVATION_READY';
+  }
+  return 'PENDING_EMAIL';
+}
+
 async function fetchFirestoreDoc(
   pathSegment: string,
   idToken: string,
@@ -97,26 +166,207 @@ async function fetchFirestoreDoc(
   return { ok: true, status: resp.status, doc: json };
 }
 
+async function fetchActiveBlockingRestriction(
+  clientUid: string,
+  idToken: string,
+): Promise<{ blocked: boolean; reason: string; status: string }> {
+  try {
+    const baseUrl = getFirestoreBaseUrl();
+    const resp = await fetch(`${baseUrl}:runQuery`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        structuredQuery: {
+          from: [{ collectionId: 'clientRestrictions' }],
+          where: {
+            compositeFilter: {
+              op: 'AND',
+              filters: [
+                {
+                  fieldFilter: {
+                    field: { fieldPath: 'clientUid' },
+                    op: 'EQUAL',
+                    value: { stringValue: clientUid },
+                  },
+                },
+                {
+                  fieldFilter: {
+                    field: { fieldPath: 'active' },
+                    op: 'EQUAL',
+                    value: { booleanValue: true },
+                  },
+                },
+              ],
+            },
+          },
+          limit: 10,
+        },
+      }),
+    });
+    if (!resp.ok) return { blocked: false, reason: '', status: '' };
+    const rows = (await resp.json()) as Array<{ document?: FirestoreDoc }>;
+    for (const row of rows) {
+      const f = row.document?.fields;
+      if (!f) continue;
+      const st = getStr(f, 'status').toUpperCase();
+      if (BLOCKING_RESTRICTION_STATUSES.has(st)) {
+        return {
+          blocked: true,
+          status: st,
+          reason: getStr(f, 'clientVisibleReason') || `Active compliance restriction (${st}).`,
+        };
+      }
+    }
+    return { blocked: false, reason: '', status: '' };
+  } catch {
+    return { blocked: false, reason: '', status: '' };
+  }
+}
+
+function getFirestoreDocName(pathSegment: string): string {
+  const projectId = getFirebaseProjectId();
+  const dbId = getFirestoreDatabaseId();
+  return `projects/${projectId}/databases/${dbId}/documents/${pathSegment}`;
+}
+
+async function commitFirestoreUserUpdate(params: {
+  clientUid: string;
+  idToken: string;
+  fields: Record<string, FirestoreValue>;
+}): Promise<{ ok: boolean; status: number; error?: string }> {
+  const baseUrl = getFirestoreBaseUrl();
+  const docName = getFirestoreDocName(`users/${encodeURIComponent(params.clientUid)}`);
+  const fieldPaths = Object.keys(params.fields);
+  const resp = await fetch(`${baseUrl}:commit`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${params.idToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      writes: [
+        {
+          update: {
+            name: docName,
+            fields: params.fields,
+          },
+          updateMask: { fieldPaths },
+          currentDocument: { exists: true },
+          updateTransforms: [
+            {
+              fieldPath: 'updatedAt',
+              setToServerValue: 'REQUEST_TIME',
+            },
+          ],
+        },
+      ],
+    }),
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    return { ok: false, status: resp.status, error: errText.slice(0, 300) };
+  }
+  return { ok: true, status: resp.status };
+}
+
+function toStringValue(v: string, max = 400): FirestoreValue {
+  return { stringValue: v.slice(0, max) };
+}
+
+function toBoolValue(v: boolean): FirestoreValue {
+  return { booleanValue: v };
+}
+
+function encodeHistoryList(existing: FirestoreValue | undefined, entry: {
+  id: string;
+  stage: string;
+  title: string;
+  detail: string;
+  actorEmail: string;
+  timestampIso: string;
+}): FirestoreValue {
+  const current = existing?.arrayValue?.values || [];
+  const nextEntry: FirestoreValue = {
+    mapValue: {
+      fields: {
+        id: toStringValue(entry.id, 64),
+        stage: toStringValue(entry.stage, 48),
+        title: toStringValue(entry.title, 120),
+        detail: toStringValue(entry.detail, 360),
+        actorEmail: toStringValue(entry.actorEmail, 160),
+        timestampIso: toStringValue(entry.timestampIso, 40),
+      },
+    },
+  };
+  const merged = [...current, nextEntry].slice(-35);
+  return { arrayValue: { values: merged } };
+}
+
+async function checkPolicyAcceptanceDocs(
+  clientUid: string,
+  termsVersion: string,
+  privacyVersion: string,
+  idToken: string,
+): Promise<{ termsDocFound: boolean; privacyDocFound: boolean }> {
+  const tVer = termsVersion || DEFAULT_POLICY_VERSION;
+  const pVer = privacyVersion || DEFAULT_POLICY_VERSION;
+
+  const [tPrimary, pPrimary] = await Promise.all([
+    fetchFirestoreDoc(`policyAcceptances/${encodeURIComponent(buildPolicyAcceptanceDocId(clientUid, 'TP-GEN-001', tVer))}`, idToken).catch(() => ({ ok: false, status: 500, doc: null })),
+    fetchFirestoreDoc(`policyAcceptances/${encodeURIComponent(buildPolicyAcceptanceDocId(clientUid, 'TP-GEN-002', pVer))}`, idToken).catch(() => ({ ok: false, status: 500, doc: null })),
+  ]);
+
+  let termsDocFound = Boolean(tPrimary.doc?.fields && getStr(tPrimary.doc.fields, 'status') === 'accepted');
+  let privacyDocFound = Boolean(pPrimary.doc?.fields && getStr(pPrimary.doc.fields, 'status') === 'accepted');
+
+  // Backward-compatible check for any legacy single-underscore doc IDs
+  if (!termsDocFound) {
+    const tLegacy = await fetchFirestoreDoc(`policyAcceptances/${encodeURIComponent(buildLegacyPolicyAcceptanceDocId(clientUid, 'TP-GEN-001', tVer))}`, idToken).catch(() => ({ ok: false, status: 500, doc: null }));
+    if (tLegacy.doc?.fields && getStr(tLegacy.doc.fields, 'status') === 'accepted') {
+      termsDocFound = true;
+    }
+  }
+  if (!privacyDocFound) {
+    const pLegacy = await fetchFirestoreDoc(`policyAcceptances/${encodeURIComponent(buildLegacyPolicyAcceptanceDocId(clientUid, 'TP-GEN-002', pVer))}`, idToken).catch(() => ({ ok: false, status: 500, doc: null }));
+    if (pLegacy.doc?.fields && getStr(pLegacy.doc.fields, 'status') === 'accepted') {
+      privacyDocFound = true;
+    }
+  }
+
+  return { termsDocFound, privacyDocFound };
+}
+
+export interface ServerActivationEvaluation {
+  ok: boolean;
+  statusCode: number;
+  error?: string;
+  lifecycleStatus: string;
+  eligibleForActivation: boolean;
+  eligibleForAutoActivation: boolean;
+  uidConsistent: boolean;
+  failedChecks: string[];
+  essentialChecks: Record<string, { passed: boolean; detail: string }>;
+  postActivationChecks: Record<string, { passed: boolean; status: string; detail: string }>;
+  checks: Record<string, { passed: boolean; detail: string }>;
+  userEmail: string;
+  displayName: string;
+  rawUserFields?: Record<string, FirestoreValue>;
+}
+
 /**
- * Pure server-side evaluation of all mandatory activation requirements
- * against live Firestore document fields (zero client trust / zero bypass).
+ * Pure server-side evaluation of the 5 essential activation checks
+ * separated from optional post-activation review items.
+ * Never falsely fails because users/{uid}/private/profile or optional fields are missing.
  */
 export async function evaluateServerActivationState(params: {
   clientUid: string;
   idToken: string;
   isCallerSelf: boolean;
   callerEmailVerified: boolean;
-}): Promise<{
-  ok: boolean;
-  statusCode: number;
-  error?: string;
-  lifecycleStatus: string;
-  eligibleForActivation: boolean;
-  failedChecks: string[];
-  checks: Record<string, { passed: boolean; detail: string }>;
-  userEmail: string;
-  displayName: string;
-}> {
+}): Promise<ServerActivationEvaluation> {
   const { clientUid, idToken } = params;
   const userRes = await fetchFirestoreDoc(`users/${encodeURIComponent(clientUid)}`, idToken);
   if (!userRes.ok) {
@@ -124,44 +374,68 @@ export async function evaluateServerActivationState(params: {
       ok: false,
       statusCode: userRes.status === 403 ? 403 : 502,
       error: `Unable to read client profile users/${clientUid} (HTTP ${userRes.status}).`,
-      lifecycleStatus: 'PENDING_ADMIN_APPROVAL',
+      lifecycleStatus: 'PENDING_EMAIL',
       eligibleForActivation: false,
-      failedChecks: ['firestore_profile'],
+      eligibleForAutoActivation: false,
+      uidConsistent: false,
+      failedChecks: ['basic_identity'],
+      essentialChecks: {},
+      postActivationChecks: {},
       checks: {},
       userEmail: '',
       displayName: '',
     };
   }
   if (!userRes.doc?.fields) {
+    const essentialChecks = {
+      firebase_account: { passed: params.isCallerSelf, detail: params.isCallerSelf ? `Auth account ${clientUid} verified.` : 'Client profile document not found.' },
+      email_verified: { passed: params.isCallerSelf ? params.callerEmailVerified : false, detail: params.callerEmailVerified ? 'Email verified.' : 'Email verification pending.' },
+      basic_identity: { passed: false, detail: `Main profile users/${clientUid} has not been created yet.` },
+      policies_accepted: { passed: false, detail: 'Policy acceptances not recorded yet.' },
+      no_security_restriction: { passed: true, detail: 'No suspension or security restriction recorded.' },
+    };
     return {
       ok: true,
       statusCode: 200,
-      lifecycleStatus: 'PENDING_ADMIN_APPROVAL',
+      lifecycleStatus: params.callerEmailVerified ? 'PENDING_EMAIL' : 'PENDING_EMAIL',
       eligibleForActivation: false,
-      failedChecks: ['firebase_account', 'firestore_profile'],
-      checks: {
-        firebase_account: { passed: false, detail: 'Client profile document not found.' },
-        firestore_profile: { passed: false, detail: `users/${clientUid} does not exist.` },
-      },
+      eligibleForAutoActivation: false,
+      uidConsistent: false,
+      failedChecks: ['basic_identity', 'policies_accepted'],
+      essentialChecks,
+      postActivationChecks: {},
+      checks: essentialChecks,
       userEmail: '',
       displayName: '',
     };
   }
 
   const u = userRes.doc.fields;
-  const [privRes, memRes, settingsRes] = await Promise.all([
+  const termsVersion = getStr(u, 'termsVersion') || DEFAULT_POLICY_VERSION;
+  const privacyVersion = getStr(u, 'privacyVersion') || DEFAULT_POLICY_VERSION;
+
+  const [privRes, policyDocs, restrictionRes] = await Promise.all([
     fetchFirestoreDoc(`users/${encodeURIComponent(clientUid)}/private/profile`, idToken).catch(() => ({ ok: false, status: 500, doc: null })),
-    fetchFirestoreDoc(`clientMemberships/${encodeURIComponent(clientUid)}`, idToken).catch(() => ({ ok: false, status: 500, doc: null })),
-    fetchFirestoreDoc('membershipSettings/default', idToken).catch(() => ({ ok: false, status: 500, doc: null })),
+    checkPolicyAcceptanceDocs(clientUid, termsVersion, privacyVersion, idToken),
+    fetchActiveBlockingRestriction(clientUid, idToken),
   ]);
 
   const role = getStr(u, 'role') || 'client';
-  const status = getStr(u, 'status') || 'active';
+  const accountStatus = getStr(u, 'status') || 'active';
   const approvalStatus = getStr(u, 'approvalStatus');
+  const storedLifecycle = getStr(u, 'accountLifecycleStatus');
   const onboardingComplete = getBool(u, 'onboardingComplete');
   const registrationSubmittedAt = getStr(u, 'registrationSubmittedAt');
   const docUid = getStr(u, 'uid');
-  const isLegacy = role === 'client' && onboardingComplete && status === 'active' && !approvalStatus && !registrationSubmittedAt;
+  const userEmail = getStr(u, 'email');
+  const displayName = getStr(u, 'displayName').trim();
+  const isLegacy =
+    role === 'client' &&
+    onboardingComplete &&
+    accountStatus === 'active' &&
+    !approvalStatus &&
+    !registrationSubmittedAt &&
+    (!storedLifecycle || storedLifecycle === 'ACTIVE');
 
   // For self checks, strictly trust verified Firebase Bearer token claim (never stale Firestore flag!)
   const emailVerified = params.isCallerSelf
@@ -172,124 +446,160 @@ export async function evaluateServerActivationState(params: {
   const privUid = getStr(privFields, 'uid');
   const phone = getStr(privFields, 'phone');
 
-  const activationRequired = Boolean(settingsRes.doc?.fields && getBool(settingsRes.doc.fields, 'activationRequired') && !isLegacy);
-  const memStatus = getStr(memRes.doc?.fields, 'membershipStatus').toUpperCase();
-  const activationSatisfied =
-    !activationRequired ||
-    memStatus === 'ACTIVE' ||
-    memStatus === 'EXPIRING_SOON' ||
-    memStatus === 'ADMIN_EXEMPT' ||
-    memStatus === 'EXEMPT_OFF';
-
-  const notSuspended = status !== 'suspended' && status !== 'disabled';
-  const notRejected = approvalStatus !== 'rejected';
-  const noCorrections = approvalStatus !== 'changes_requested';
   const uidConsistent = docUid === clientUid && (!privUid || privUid === clientUid);
-  const personalInfoOk =
-    getStr(u, 'displayName').trim().length >= 2 &&
-    (isLegacy || (getStr(u, 'country').trim().length >= 2 && getStr(u, 'handle').trim().length >= 3));
-  const phoneOk = isLegacy || isValidPhone(phone);
-  const termsOk = isLegacy || getBool(u, 'termsAccepted');
-  const privacyOk = isLegacy || getBool(u, 'privacyAccepted');
-  const policyMetaOk =
-    isLegacy ||
-    Boolean(
-      getStr(u, 'termsVersion') &&
-        getStr(u, 'privacyVersion') &&
-        getStr(u, 'termsAcceptedAt') &&
-        getStr(u, 'privacyAcceptedAt'),
-    );
-  const adminApproved = role !== 'client' || isLegacy || approvalStatus === 'approved';
-  const monthlyFee = getNum(settingsRes.doc?.fields, 'monthlyFee');
+  const basicIdentityOk = uidConsistent && displayName.length >= 2 && (isLegacy || userEmail.includes('@'));
 
-  const checks: Record<string, { passed: boolean; detail: string }> = {
-    firebase_account: { passed: true, detail: `UID ${clientUid} verified.` },
+  const termsAcceptedFlag = isLegacy || getBool(u, 'termsAccepted');
+  const privacyAcceptedFlag = isLegacy || getBool(u, 'privacyAccepted');
+  const termsMetaOk = Boolean(getStr(u, 'termsVersion') && getStr(u, 'termsAcceptedAt'));
+  const privacyMetaOk = Boolean(getStr(u, 'privacyVersion') && getStr(u, 'privacyAcceptedAt'));
+  const policiesOk =
+    isLegacy ||
+    (termsAcceptedFlag &&
+      privacyAcceptedFlag &&
+      ((termsMetaOk && privacyMetaOk) || (policyDocs.termsDocFound && policyDocs.privacyDocFound)));
+
+  const notSuspended = accountStatus !== 'suspended' && accountStatus !== 'disabled';
+  const notRejected = approvalStatus !== 'rejected';
+  const noRestriction = notSuspended && notRejected && !restrictionRes.blocked;
+
+  const essentialChecks: Record<string, { passed: boolean; detail: string }> = {
+    firebase_account: {
+      passed: uidConsistent,
+      detail: uidConsistent
+        ? `Firebase Auth UID ${clientUid} matches saved profile.`
+        : `UID mismatch detected (doc=${docUid || 'missing'}, private=${privUid || 'n/a'}).`,
+    },
     email_verified: {
       passed: emailVerified,
-      detail: emailVerified ? 'Email verified.' : 'Client email verification is still pending.',
+      detail: emailVerified
+        ? 'Email address verified via Firebase Authentication.'
+        : 'Client email verification is still pending.',
     },
-    five_stages_complete: {
-      passed: onboardingComplete,
-      detail: onboardingComplete ? 'All 5 registration stages completed.' : 'Registration is incomplete.',
+    basic_identity: {
+      passed: basicIdentityOk,
+      detail: basicIdentityOk
+        ? `Basic identity saved in users/${clientUid}.`
+        : 'Basic client identity (name/email/UID) is incomplete in the main user document.',
     },
-    personal_info: {
-      passed: personalInfoOk,
-      detail: personalInfoOk ? 'Personal info complete.' : 'Missing name, country, or username.',
+    policies_accepted: {
+      passed: policiesOk,
+      detail: policiesOk
+        ? policyDocs.termsDocFound && policyDocs.privacyDocFound
+          ? 'Terms and Privacy Policy accepted with immutable acceptance records.'
+          : 'Terms and Privacy Policy accepted with recorded versions and timestamps.'
+        : 'Terms of Service and Privacy Policy acceptance with version and timestamp is required.',
     },
-    phone_validation: {
-      passed: phoneOk,
-      detail: phoneOk ? 'Phone validated.' : 'Valid phone number missing from private profile.',
-    },
-    firestore_profile: {
-      passed: true,
-      detail: privFields ? 'Public and private profiles verified.' : 'Public profile exists; private profile missing.',
-    },
-    terms_accepted: { passed: termsOk, detail: termsOk ? 'Terms accepted.' : 'Terms not accepted.' },
-    privacy_accepted: { passed: privacyOk, detail: privacyOk ? 'Privacy Policy accepted.' : 'Privacy Policy not accepted.' },
-    policy_metadata: {
-      passed: policyMetaOk,
-      detail: policyMetaOk ? 'Policy versions and timestamps recorded.' : 'Policy metadata incomplete.',
-    },
-    admin_approval: {
-      passed: adminApproved,
-      detail: adminApproved ? 'Approved by administration.' : 'Awaiting administrator approval.',
-    },
-    no_corrections_or_rejection: {
-      passed: noCorrections && notRejected,
-      detail: !notRejected ? 'Registration rejected.' : !noCorrections ? 'Corrections requested.' : 'Clear.',
-    },
-    no_suspension_or_restriction: {
-      passed: notSuspended,
-      detail: notSuspended ? 'Not suspended or disabled.' : `Account is ${status}.`,
-    },
-    backend_eligibility: {
-      passed: activationSatisfied && emailVerified && onboardingComplete && notSuspended && notRejected && noCorrections && uidConsistent,
-      detail: !activationSatisfied
-        ? `Monthly activation fee pending (${monthlyFee || 96}).`
-        : 'Backend eligibility evaluated.',
-    },
-    uid_consistency: {
-      passed: uidConsistent,
-      detail: uidConsistent ? 'UID consistent across records.' : 'UID mismatch detected.',
+    no_security_restriction: {
+      passed: noRestriction,
+      detail: !notSuspended
+        ? `Account is currently ${accountStatus}.`
+        : !notRejected
+          ? 'Account registration was rejected.'
+          : restrictionRes.blocked
+            ? restrictionRes.reason
+            : 'No security restriction or suspension active.',
     },
   };
 
-  const failedChecks = Object.entries(checks)
+  // Post-activation review items (NEVER block basic workplace access)
+  const phoneProvided = isValidPhone(phone);
+  const storedPhoneVerStatus = getStr(u, 'phoneVerificationStatus');
+  const phoneVerified = getBool(u, 'phoneVerified') || storedPhoneVerStatus === 'verified';
+  const phoneVerStatus = phoneVerified ? 'verified' : storedPhoneVerStatus || 'unverified';
+  const docsStatus = getStr(u, 'supportingDocsStatus') || 'not_required';
+  const detailedComplete = Boolean(
+    getStr(u, 'country').trim().length >= 2 &&
+      getStr(u, 'city').trim().length >= 1 &&
+      getStr(u, 'handle').trim().length >= 2,
+  );
+  const postReviewStatus =
+    getStr(u, 'postActivationReviewStatus') ||
+    (isLegacy || approvalStatus === 'approved' ? 'completed' : 'pending');
+
+  const postActivationChecks: Record<string, { passed: boolean; status: string; detail: string }> = {
+    detailed_profile: {
+      passed: detailedComplete,
+      status: detailedComplete ? 'complete' : 'incomplete',
+      detail: detailedComplete
+        ? 'Country, city, and username completed.'
+        : 'Optional detailed profile fields can be completed inside the workplace.',
+    },
+    phone_provided: {
+      passed: phoneProvided,
+      status: phoneProvided ? 'provided' : 'missing',
+      detail: phoneProvided
+        ? 'Phone number recorded in private profile.'
+        : 'Private profile phone number not provided yet (optional for basic access).',
+    },
+    phone_verification: {
+      passed: phoneVerified,
+      status: phoneVerStatus,
+      detail: phoneVerified
+        ? 'Phone verification completed.'
+        : 'Required only before sensitive services such as payouts/withdrawals.',
+    },
+    supporting_documents: {
+      passed: docsStatus === 'not_required' || docsStatus === 'verified',
+      status: docsStatus,
+      detail:
+        docsStatus === 'not_required'
+          ? 'No supporting documents currently required.'
+          : docsStatus === 'verified'
+            ? 'Supporting documents verified.'
+            : `Supporting documents status: ${docsStatus}.`,
+    },
+    admin_review: {
+      passed: postReviewStatus === 'completed' || isLegacy || approvalStatus === 'approved',
+      status: postReviewStatus,
+      detail:
+        postReviewStatus === 'completed' || isLegacy || approvalStatus === 'approved'
+          ? 'Post-activation administrator review completed.'
+          : 'Account can be used while administrator completes post-activation review.',
+    },
+  };
+
+  const failedChecks = Object.entries(essentialChecks)
     .filter(([, v]) => !v.passed)
     .map(([k]) => k);
 
-  const lifecycleStatus = !notSuspended
-    ? 'SUSPENDED'
-    : !notRejected
-      ? 'REJECTED'
-      : !emailVerified
-        ? 'PENDING_EMAIL_VERIFICATION'
-        : !noCorrections
-          ? 'CORRECTION_REQUIRED'
-          : !onboardingComplete || !adminApproved
-            ? 'PENDING_ADMIN_APPROVAL'
-            : !activationSatisfied
-              ? 'APPROVED'
-              : 'ACTIVE';
+  const lifecycleStatus = normalizeServerLifecycle({
+    storedStatus: storedLifecycle,
+    accountStatus,
+    approvalStatus,
+    emailVerified,
+    basicIdentityOk,
+    policiesOk,
+    noRestriction,
+    isLegacy,
+    postReviewStatus,
+  });
 
-  const nonApprovalFails = failedChecks.filter((k) => k !== 'admin_approval' && k !== 'backend_eligibility');
-  const eligibleForActivation =
-    nonApprovalFails.length === 0 && activationSatisfied && emailVerified && onboardingComplete && notSuspended && notRejected && uidConsistent;
+  const eligibleForAutoActivation =
+    failedChecks.length === 0 &&
+    noRestriction &&
+    approvalStatus !== 'changes_requested' &&
+    storedLifecycle !== 'CORRECTION_REQUIRED';
 
   return {
     ok: true,
     statusCode: 200,
     lifecycleStatus,
-    eligibleForActivation,
+    eligibleForActivation: eligibleForAutoActivation,
+    eligibleForAutoActivation,
+    uidConsistent,
     failedChecks,
-    checks,
-    userEmail: getStr(u, 'email'),
-    displayName: getStr(u, 'displayName') || 'Client',
+    essentialChecks,
+    postActivationChecks,
+    checks: essentialChecks,
+    userEmail,
+    displayName: displayName || 'Client',
+    rawUserFields: u,
   };
 }
 
 export function registerActivationRoutes(app: Express): void {
-  // 1. Live server-side evaluation of all 14 mandatory activation checks
+  // 1. Live server-side evaluation of the 5 essential activation checks + post-activation review items
   app.post('/api/activation/evaluate', async (req: Request, res: Response) => {
     const caller = await verifyFirebaseBearerToken(req);
     if (!caller) {
@@ -324,13 +634,404 @@ export function registerActivationRoutes(app: Express): void {
       uid: clientUid,
       lifecycleStatus: result.lifecycleStatus,
       eligibleForActivation: result.eligibleForActivation,
+      eligibleForAutoActivation: result.eligibleForAutoActivation,
+      uidConsistent: result.uidConsistent,
       failedChecks: result.failedChecks,
+      essentialChecks: result.essentialChecks,
+      postActivationChecks: result.postActivationChecks,
       checks: result.checks,
       evaluatedAtIso: new Date().toISOString(),
     });
   });
 
-  // 2. Secure backend account activation gate (Admin only; independently validates ALL mandatory checks)
+  // 2. Automatic self-activation once ALL 5 essential checks succeed (sets ACTIVE_REVIEW_PENDING only)
+  app.post('/api/activation/auto-activate', async (req: Request, res: Response) => {
+    const caller = await verifyFirebaseBearerToken(req);
+    if (!caller) {
+      res.status(401).json({ activated: false, error: 'Valid Firebase authentication token required.' });
+      return;
+    }
+    if (!caller.emailVerified) {
+      res.status(400).json({
+        activated: false,
+        lifecycleStatus: 'PENDING_EMAIL',
+        failedChecks: ['email_verified'],
+        error: 'Verify your email address before activating your account.',
+      });
+      return;
+    }
+
+    const evalRes = await evaluateServerActivationState({
+      clientUid: caller.uid,
+      idToken: caller.idToken,
+      isCallerSelf: true,
+      callerEmailVerified: caller.emailVerified,
+    });
+    if (!evalRes.ok) {
+      res.status(evalRes.statusCode).json({ activated: false, error: evalRes.error });
+      return;
+    }
+
+    // Never touch suspended or correction-required accounts
+    if (evalRes.lifecycleStatus === 'SUSPENDED') {
+      res.status(403).json({
+        activated: false,
+        lifecycleStatus: 'SUSPENDED',
+        failedChecks: evalRes.failedChecks,
+        error: 'This account has an active security restriction or suspension.',
+      });
+      return;
+    }
+    if (evalRes.lifecycleStatus === 'CORRECTION_REQUIRED') {
+      res.status(409).json({
+        activated: false,
+        lifecycleStatus: 'CORRECTION_REQUIRED',
+        failedChecks: evalRes.failedChecks,
+        error: 'Administrator corrections are required before returning to active status.',
+      });
+      return;
+    }
+
+    // Idempotent return if already active
+    if (isActiveLifecycleStatus(evalRes.lifecycleStatus)) {
+      const existingActivatedAt = getStr(evalRes.rawUserFields, 'activatedAt') || getStr(evalRes.rawUserFields, 'workplaceAccessGrantedAt') || new Date().toISOString();
+      res.json({
+        activated: true,
+        alreadyActive: true,
+        committedOnServer: false,
+        clientUid: caller.uid,
+        lifecycleStatus: evalRes.lifecycleStatus,
+        activatedAtIso: existingActivatedAt,
+      });
+      return;
+    }
+
+    if (!evalRes.eligibleForAutoActivation) {
+      res.status(400).json({
+        activated: false,
+        lifecycleStatus: evalRes.lifecycleStatus,
+        failedChecks: evalRes.failedChecks,
+        essentialChecks: evalRes.essentialChecks,
+        error: `Cannot activate account yet. Missing requirement(s): ${evalRes.failedChecks.join(', ')}.`,
+      });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const u = evalRes.rawUserFields || {};
+    const existingLifecycle = getStr(u, 'accountLifecycleStatus');
+    const isRecovery = Boolean(
+      existingLifecycle === 'PENDING_ADMIN_APPROVAL' ||
+        existingLifecycle === 'PENDING_EMAIL_VERIFICATION' ||
+        existingLifecycle === 'APPROVED',
+    );
+    const receipt = crypto
+      .createHmac('sha256', ACTIVATION_RECEIPT_SECRET)
+      .update(`auto-activate|${caller.uid}|${nowIso}|ACTIVE_REVIEW_PENDING`)
+      .digest('hex');
+
+    const updateFields: Record<string, FirestoreValue> = {
+      accountLifecycleStatus: toStringValue('ACTIVE_REVIEW_PENDING', 40),
+      activatedAt: toStringValue(nowIso, 40),
+      workplaceAccessGrantedAt: toStringValue(nowIso, 40),
+      emailVerified: toBoolValue(true),
+      emailVerifiedAt: toStringValue(getStr(u, 'emailVerifiedAt') || nowIso, 40),
+      onboardingComplete: toBoolValue(true),
+      postActivationReviewStatus: toStringValue(getStr(u, 'postActivationReviewStatus') || 'pending', 40),
+      policyAcceptancesVerifiedAt: toStringValue(nowIso, 40),
+      registrationHistory: encodeHistoryList(u.registrationHistory, {
+        id: `auto_${Date.now().toString(36)}`,
+        stage: 'active_review_pending',
+        title: isRecovery ? 'Account recovered and automatically activated' : 'Account automatically activated',
+        detail: 'All five essential activation checks passed. Basic workplace access granted pending post-activation review.',
+        actorEmail: caller.email,
+        timestampIso: nowIso,
+      }),
+    };
+    if (isRecovery) {
+      updateFields.recoveryMigratedAt = toStringValue(nowIso, 40);
+    }
+
+    const commitRes = await commitFirestoreUserUpdate({
+      clientUid: caller.uid,
+      idToken: caller.idToken,
+      fields: updateFields,
+    });
+
+    res.json({
+      activated: true,
+      alreadyActive: false,
+      committedOnServer: commitRes.ok,
+      commitStatus: commitRes.status,
+      clientUid: caller.uid,
+      lifecycleStatus: 'ACTIVE_REVIEW_PENDING',
+      activatedAtIso: nowIso,
+      receipt,
+      isRecovery,
+      essentialChecks: evalRes.essentialChecks,
+      postActivationChecks: evalRes.postActivationChecks,
+      ...(commitRes.ok ? {} : { commitNote: 'Server commit fell back to client-verified update under Firestore rules.' }),
+    });
+  });
+
+  // 3. Authorised admin status transition & post-activation review endpoint
+  app.post('/api/activation/admin-transition', async (req: Request, res: Response) => {
+    const caller = await verifyFirebaseBearerToken(req);
+    if (!caller || !caller.emailVerified) {
+      res.status(401).json({ error: 'Verified administrator session required.' });
+      return;
+    }
+    const rbac = await verifyCallerIsAdmin(caller);
+    if (!rbac.isAdmin) {
+      res.status(403).json({ error: 'Only authorised administrators may transition client review statuses.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      clientUid?: string;
+      action?:
+        | 'verify_review'
+        | 'request_info'
+        | 'verify_phone'
+        | 'reject_phone'
+        | 'update_docs'
+        | 'request_corrections'
+        | 'suspend'
+        | 'reinstate'
+        | 'recover_legacy';
+      note?: string;
+      requestedItems?: string[];
+      docsStatus?: 'not_required' | 'pending' | 'submitted' | 'verified' | 'rejected';
+    };
+
+    const clientUid = String(body.clientUid || '').trim();
+    const action = body.action;
+    const note = String(body.note || '').trim().slice(0, 500);
+    if (!SAFE_ID_RE.test(clientUid) || !action) {
+      res.status(400).json({ error: 'Valid clientUid and action are required.' });
+      return;
+    }
+
+    const userRes = await fetchFirestoreDoc(`users/${encodeURIComponent(clientUid)}`, caller.idToken);
+    if (!userRes.ok || !userRes.doc?.fields) {
+      res.status(userRes.ok ? 404 : userRes.status).json({ error: `Unable to load users/${clientUid}.` });
+      return;
+    }
+    const u = userRes.doc.fields;
+    if (getStr(u, 'role') === 'super_admin' && !rbac.isSuperAdmin) {
+      res.status(403).json({ error: 'Only a Super Admin may modify a Super Admin account.' });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const updates: Record<string, FirestoreValue> = {};
+    let nextLifecycle = getStr(u, 'accountLifecycleStatus') || 'ACTIVE_REVIEW_PENDING';
+    let historyTitle = 'Post-activation review updated';
+    let historyDetail = note || `Action: ${action}`;
+
+    switch (action) {
+      case 'verify_review':
+        nextLifecycle = 'ACTIVE_VERIFIED';
+        updates.accountLifecycleStatus = toStringValue('ACTIVE_VERIFIED', 40);
+        updates.approvalStatus = toStringValue('approved', 30);
+        updates.status = toStringValue('active', 20);
+        updates.postActivationReviewStatus = toStringValue('completed', 40);
+        updates.postActivationReviewedAt = toStringValue(nowIso, 40);
+        updates.postActivationReviewedBy = toStringValue(caller.email, 160);
+        updates.postActivationReviewNote = toStringValue(note || 'Post-activation review completed and verified.', 500);
+        updates.approvedAt = toStringValue(getStr(u, 'approvedAt') || nowIso, 40);
+        updates.approvedBy = toStringValue(caller.email, 160);
+        updates.activatedAt = toStringValue(getStr(u, 'activatedAt') || nowIso, 40);
+        updates.workplaceAccessGrantedAt = toStringValue(getStr(u, 'workplaceAccessGrantedAt') || nowIso, 40);
+        updates.missingInfoRequest = { nullValue: null };
+        updates.correctionRequest = { nullValue: null };
+        historyTitle = 'Post-activation review completed';
+        historyDetail = note || 'Account verified after post-activation review.';
+        break;
+      case 'request_info': {
+        const items = Array.isArray(body.requestedItems)
+          ? body.requestedItems.map((i) => String(i).trim().slice(0, 80)).filter(Boolean).slice(0, 12)
+          : [];
+        updates.postActivationReviewStatus = toStringValue('info_requested', 40);
+        updates.postActivationReviewNote = toStringValue(note || 'Additional information requested.', 500);
+        updates.postActivationReviewedAt = toStringValue(nowIso, 40);
+        updates.postActivationReviewedBy = toStringValue(caller.email, 160);
+        updates.missingInfoRequest = {
+          mapValue: {
+            fields: {
+              requestedItems: { arrayValue: { values: items.map((s) => toStringValue(s, 80)) } },
+              message: toStringValue(note || 'Please provide the requested profile details.', 400),
+              requestedBy: toStringValue(caller.email, 160),
+              requestedAt: toStringValue(nowIso, 40),
+            },
+          },
+        };
+        historyTitle = 'Additional information requested';
+        historyDetail = `${items.length ? `[${items.join(', ')}] ` : ''}${note || 'Requested missing optional profile details.'}`;
+        break;
+      }
+      case 'verify_phone':
+        updates.phoneVerified = toBoolValue(true);
+        updates.phoneVerificationStatus = toStringValue('verified', 30);
+        updates.postActivationReviewedAt = toStringValue(nowIso, 40);
+        updates.postActivationReviewedBy = toStringValue(caller.email, 160);
+        if (note) updates.postActivationReviewNote = toStringValue(note, 500);
+        historyTitle = 'Phone number verified';
+        historyDetail = note || 'Client phone verification approved by administrator.';
+        break;
+      case 'reject_phone':
+        updates.phoneVerified = toBoolValue(false);
+        updates.phoneVerificationStatus = toStringValue('rejected', 30);
+        updates.postActivationReviewedAt = toStringValue(nowIso, 40);
+        updates.postActivationReviewedBy = toStringValue(caller.email, 160);
+        if (note) updates.postActivationReviewNote = toStringValue(note, 500);
+        historyTitle = 'Phone verification rejected';
+        historyDetail = note || 'Client must re-submit a valid phone number.';
+        break;
+      case 'update_docs': {
+        const docsStatus = body.docsStatus && ['not_required', 'pending', 'submitted', 'verified', 'rejected'].includes(body.docsStatus)
+          ? body.docsStatus
+          : 'pending';
+        updates.supportingDocsStatus = toStringValue(docsStatus, 30);
+        updates.postActivationReviewedAt = toStringValue(nowIso, 40);
+        updates.postActivationReviewedBy = toStringValue(caller.email, 160);
+        if (note) updates.postActivationReviewNote = toStringValue(note, 500);
+        historyTitle = `Supporting documents: ${docsStatus}`;
+        historyDetail = note || `Supporting documents status set to ${docsStatus}.`;
+        break;
+      }
+      case 'request_corrections':
+        if (note.length < 4) {
+          res.status(400).json({ error: 'Provide clear correction instructions (4+ characters).' });
+          return;
+        }
+        nextLifecycle = 'CORRECTION_REQUIRED';
+        updates.accountLifecycleStatus = toStringValue('CORRECTION_REQUIRED', 40);
+        updates.approvalStatus = toStringValue('changes_requested', 30);
+        updates.postActivationReviewStatus = toStringValue('correction_required', 40);
+        updates.postActivationReviewNote = toStringValue(note, 500);
+        updates.postActivationReviewedAt = toStringValue(nowIso, 40);
+        updates.postActivationReviewedBy = toStringValue(caller.email, 160);
+        updates.correctionRequest = {
+          mapValue: {
+            fields: {
+              affectedFields: {
+                arrayValue: {
+                  values: (Array.isArray(body.requestedItems) ? body.requestedItems : ['displayName'])
+                    .map((s) => toStringValue(String(s).trim(), 60))
+                    .slice(0, 12),
+                },
+              },
+              instructions: toStringValue(note, 400),
+              requestedBy: toStringValue(caller.email, 160),
+              requestedAt: toStringValue(nowIso, 40),
+              round: { integerValue: '1' },
+            },
+          },
+        };
+        historyTitle = 'Corrections required';
+        historyDetail = note;
+        break;
+      case 'suspend':
+        if (note.length < 4) {
+          res.status(400).json({ error: 'Provide a clear reason for suspending this account.' });
+          return;
+        }
+        nextLifecycle = 'SUSPENDED';
+        updates.status = toStringValue('suspended', 20);
+        updates.accountLifecycleStatus = toStringValue('SUSPENDED', 40);
+        updates.postActivationReviewStatus = toStringValue('restricted', 40);
+        updates.suspendedAt = toStringValue(nowIso, 40);
+        updates.suspendedBy = toStringValue(caller.email, 160);
+        updates.suspensionReason = toStringValue(note, 400);
+        updates.statusReason = toStringValue(note, 400);
+        historyTitle = 'Account suspended';
+        historyDetail = note;
+        break;
+      case 'reinstate': {
+        const evalRes = await evaluateServerActivationState({
+          clientUid,
+          idToken: caller.idToken,
+          isCallerSelf: false,
+          callerEmailVerified: true,
+        });
+        nextLifecycle = evalRes.essentialChecks.email_verified?.passed && evalRes.essentialChecks.basic_identity?.passed && evalRes.essentialChecks.policies_accepted?.passed
+          ? 'ACTIVE_REVIEW_PENDING'
+          : 'PENDING_EMAIL';
+        updates.status = toStringValue('active', 20);
+        updates.accountLifecycleStatus = toStringValue(nextLifecycle, 40);
+        updates.postActivationReviewStatus = toStringValue('pending', 40);
+        updates.statusReason = toStringValue(note || 'Account reinstated by administrator.', 400);
+        updates.suspensionReason = toStringValue('', 400);
+        historyTitle = 'Account reinstated';
+        historyDetail = note || `Account restored to ${nextLifecycle}.`;
+        break;
+      }
+      case 'recover_legacy': {
+        const evalRes = await evaluateServerActivationState({
+          clientUid,
+          idToken: caller.idToken,
+          isCallerSelf: false,
+          callerEmailVerified: true,
+        });
+        const canActivate =
+          evalRes.essentialChecks.email_verified?.passed &&
+          evalRes.essentialChecks.basic_identity?.passed &&
+          evalRes.essentialChecks.policies_accepted?.passed &&
+          evalRes.essentialChecks.no_security_restriction?.passed;
+        nextLifecycle = canActivate ? 'ACTIVE_REVIEW_PENDING' : evalRes.lifecycleStatus;
+        updates.recoveryMigratedAt = toStringValue(nowIso, 40);
+        updates.accountLifecycleStatus = toStringValue(nextLifecycle, 40);
+        if (canActivate) {
+          updates.activatedAt = toStringValue(getStr(u, 'activatedAt') || nowIso, 40);
+          updates.workplaceAccessGrantedAt = toStringValue(getStr(u, 'workplaceAccessGrantedAt') || nowIso, 40);
+          updates.postActivationReviewStatus = toStringValue(getStr(u, 'postActivationReviewStatus') || 'pending', 40);
+        }
+        historyTitle = 'Legacy onboarding recovery executed';
+        historyDetail = canActivate
+          ? 'Recovered incomplete onboarding record into ACTIVE_REVIEW_PENDING without modifying account identity or faking verification.'
+          : `Checked legacy record safely; remaining essential checks: ${evalRes.failedChecks.join(', ')}.`;
+        break;
+      }
+      default:
+        res.status(400).json({ error: `Unsupported action: ${String(action)}` });
+        return;
+    }
+
+    updates.registrationHistory = encodeHistoryList(u.registrationHistory, {
+      id: `adm_${Date.now().toString(36)}`,
+      stage: nextLifecycle.toLowerCase(),
+      title: historyTitle,
+      detail: historyDetail,
+      actorEmail: caller.email,
+      timestampIso: nowIso,
+    });
+
+    const commitRes = await commitFirestoreUserUpdate({
+      clientUid,
+      idToken: caller.idToken,
+      fields: updates,
+    });
+
+    if (!commitRes.ok) {
+      res.status(commitRes.status === 403 ? 403 : 502).json({
+        error: `Failed to apply authorised status transition (HTTP ${commitRes.status}).`,
+        detail: commitRes.error,
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      clientUid,
+      action,
+      lifecycleStatus: nextLifecycle,
+      updatedBy: caller.email,
+      updatedAtIso: nowIso,
+    });
+  });
+
+  // 4. Backward-compatible admin activation gate (validates the 5 essential checks)
   app.post('/api/activation/activate', async (req: Request, res: Response) => {
     const caller = await verifyFirebaseBearerToken(req);
     if (!caller || !caller.emailVerified) {
@@ -363,7 +1064,7 @@ export function registerActivationRoutes(app: Express): void {
         approved: false,
         lifecycleStatus: evalRes.lifecycleStatus,
         failedChecks: evalRes.failedChecks,
-        error: `Cannot activate account yet. Outstanding requirement(s): ${evalRes.failedChecks.filter((k) => k !== 'admin_approval').join(', ') || 'verification pending'}.`,
+        error: `Cannot activate account yet. Outstanding essential check(s): ${evalRes.failedChecks.join(', ')}.`,
       });
       return;
     }
@@ -377,14 +1078,14 @@ export function registerActivationRoutes(app: Express): void {
     res.json({
       approved: true,
       clientUid,
-      lifecycleStatus: 'ACTIVE',
+      lifecycleStatus: 'ACTIVE_VERIFIED',
       activatedBy: caller.email,
       activatedAtIso,
       receipt,
     });
   });
 
-  // 3. Honest email verification recovery endpoint (never fakes Firebase Auth verification)
+  // 5. Honest email verification recovery endpoint (never fakes Firebase Auth verification)
   app.post('/api/activation/resend-verification', async (req: Request, res: Response) => {
     const caller = await verifyFirebaseBearerToken(req);
     if (!caller || !caller.emailVerified) {
@@ -407,7 +1108,7 @@ export function registerActivationRoutes(app: Express): void {
     });
   });
 
-  // 4. Generate HMAC-signed, time-limited, revocable direct client workplace link (Admin only)
+  // 6. Generate HMAC-signed, time-limited, revocable direct client workplace link (Admin only)
   app.post('/api/activation/workplace-link/generate', async (req: Request, res: Response) => {
     const caller = await verifyFirebaseBearerToken(req);
     if (!caller || !caller.emailVerified) {
@@ -443,7 +1144,6 @@ export function registerActivationRoutes(app: Express): void {
     const tokenHash = sha256Hex(`${linkId}.${sig}`);
     const origin = sanitizeOrigin(body.origin, req);
 
-    // URL carries ONLY opaque linkId, expiry epoch, and HMAC signature — never raw UID, ID token, or Firebase creds!
     const url = `${origin}/client?wlink=${encodeURIComponent(linkId)}&wexp=${expiresAtMs}&wtok=${encodeURIComponent(sig)}`;
     const clientName = String(body.clientName || 'Valued Client').trim().slice(0, 80);
     const clientEmail = String(body.clientEmail || '').trim().toLowerCase();
@@ -470,7 +1170,7 @@ export function registerActivationRoutes(app: Express): void {
     });
   });
 
-  // 5. Verify a direct workplace link on open (strictly enforces auth, signature, expiry, revocation, ownership, and ACTIVE status)
+  // 7. Verify a direct workplace link on open (admits ACTIVE_REVIEW_PENDING & ACTIVE_VERIFIED)
   app.post('/api/activation/workplace-link/verify', async (req: Request, res: Response) => {
     const caller = await verifyFirebaseBearerToken(req);
     if (!caller) {
@@ -523,7 +1223,6 @@ export function registerActivationRoutes(app: Express): void {
       return;
     }
 
-    // Verify both HMAC signature and SHA-256 hash using constant-time comparison
     const expectedSig = signWorkplaceToken(linkId, clientUid, wexp);
     const sigBuf = Buffer.from(wtok, 'utf8');
     const expBuf = Buffer.from(expectedSig, 'utf8');
@@ -542,7 +1241,6 @@ export function registerActivationRoutes(app: Express): void {
         res.status(403).json({ valid: false, reason: 'wrong_account', error: 'This workplace link belongs to a different TASKPAY.COM account.' });
         return;
       }
-      // Authorised admin support preview (never exposes client's private credentials)
       res.json({
         valid: true,
         adminSupportView: true,
@@ -560,13 +1258,18 @@ export function registerActivationRoutes(app: Express): void {
       callerEmailVerified: caller.emailVerified,
     });
 
-    if (!evalRes.ok || evalRes.lifecycleStatus !== 'ACTIVE') {
+    const admitted =
+      evalRes.ok &&
+      (isActiveLifecycleStatus(evalRes.lifecycleStatus) ||
+        (evalRes.lifecycleStatus === 'ACTIVATION_READY' && evalRes.eligibleForAutoActivation));
+
+    if (!admitted) {
       res.status(200).json({
         valid: false,
         reason: 'account_not_active',
         lifecycleStatus: evalRes.lifecycleStatus,
         failedChecks: evalRes.failedChecks,
-        error: 'Your account is not yet fully active. Complete the outstanding requirement shown below to enter your workplace.',
+        error: 'Your account is not yet active. Complete the essential requirement shown below to enter your workplace.',
       });
       return;
     }
@@ -575,7 +1278,7 @@ export function registerActivationRoutes(app: Express): void {
       valid: true,
       adminSupportView: false,
       targetPath: '/client',
-      lifecycleStatus: 'ACTIVE',
+      lifecycleStatus: evalRes.lifecycleStatus,
       openCount,
     });
   });

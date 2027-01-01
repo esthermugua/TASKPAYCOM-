@@ -36,6 +36,7 @@ import { DEFAULT_MEMBERSHIP_SETTINGS } from '../../lib/membership';
 import {
   ACCOUNT_LIFECYCLE_LABELS,
   getRegistrationReference,
+  isActiveLifecycleStatus,
   rejectClientRegistration,
   requestClientCorrections,
   suspendClientRegistration,
@@ -88,10 +89,14 @@ function fmtDateTime(input?: string | Date | null): string {
 
 function lifecycleBadge(status: string): string {
   switch (status) {
+    case 'ACTIVE_VERIFIED':
     case 'ACTIVE':
       return 'bg-[#00D98B]/15 text-[#00D98B] border-[#00D98B]/30';
+    case 'ACTIVE_REVIEW_PENDING':
+    case 'ACTIVATION_READY':
     case 'APPROVED':
       return 'bg-[#38BDF8]/15 text-[#38BDF8] border-[#38BDF8]/30';
+    case 'PENDING_EMAIL':
     case 'PENDING_EMAIL_VERIFICATION':
     case 'CORRECTION_REQUIRED':
       return 'bg-amber-500/15 text-amber-300 border-amber-500/30';
@@ -149,7 +154,7 @@ export function ClientActivationManagement({
   // Reason / exception / modal inputs
   const [adminNote, setAdminNote] = useState('');
   const [repairReason, setRepairReason] = useState('');
-  const [exceptionKey, setExceptionKey] = useState('phone_validation');
+  const [exceptionKey, setExceptionKey] = useState('detailed_profile');
   const [exceptionReason, setExceptionReason] = useState('');
   const [revokeTarget, setRevokeTarget] = useState<WorkplaceAccessLinkRecord | null>(null);
   const [revokeReason, setRevokeReason] = useState('');
@@ -318,38 +323,38 @@ export function ClientActivationManagement({
       { id: 'all' as FilterMode, label: 'Total Clients', value: rows.length, tone: 'text-[#F8FAFC]' },
       {
         id: 'ready' as FilterMode,
-        label: 'Eligible to Activate',
-        value: count((r) => r.evalRes.eligibleForActivation && r.evalRes.lifecycleStatus !== 'ACTIVE'),
+        label: 'Activation Ready',
+        value: count((r) => r.evalRes.lifecycleStatus === 'ACTIVATION_READY' || (r.evalRes.eligibleForActivation && !isActiveLifecycleStatus(r.evalRes.lifecycleStatus))),
         tone: 'text-[#38BDF8]',
       },
       {
         id: 'active' as FilterMode,
-        label: 'Active Workplaces',
-        value: count((r) => r.evalRes.lifecycleStatus === 'ACTIVE'),
+        label: 'Active Verified',
+        value: count((r) => r.evalRes.lifecycleStatus === 'ACTIVE_VERIFIED'),
         tone: 'text-[#00D98B]',
       },
       {
         id: 'pending_email' as FilterMode,
-        label: 'Pending Email Verif.',
-        value: count((r) => r.evalRes.lifecycleStatus === 'PENDING_EMAIL_VERIFICATION'),
+        label: 'Pending Email',
+        value: count((r) => r.evalRes.lifecycleStatus === 'PENDING_EMAIL'),
         tone: 'text-amber-300',
       },
       {
         id: 'pending_review' as FilterMode,
-        label: 'Pending Review',
-        value: count((r) => r.evalRes.lifecycleStatus === 'PENDING_ADMIN_APPROVAL'),
+        label: 'Active · Review Pending',
+        value: count((r) => r.evalRes.lifecycleStatus === 'ACTIVE_REVIEW_PENDING'),
         tone: 'text-[#38BDF8]',
       },
       {
         id: 'issues' as FilterMode,
         label: 'Corrections / Issues',
-        value: count((r) => r.evalRes.lifecycleStatus === 'CORRECTION_REQUIRED' || r.evalRes.failedChecks.includes('policy_metadata')),
+        value: count((r) => r.evalRes.lifecycleStatus === 'CORRECTION_REQUIRED' || r.evalRes.failedChecks.includes('policies_accepted')),
         tone: 'text-amber-300',
       },
       {
         id: 'blocked' as FilterMode,
-        label: 'Rejected / Suspended',
-        value: count((r) => r.evalRes.lifecycleStatus === 'REJECTED' || r.evalRes.lifecycleStatus === 'SUSPENDED'),
+        label: 'Suspended / Blocked',
+        value: count((r) => r.evalRes.lifecycleStatus === 'SUSPENDED'),
         tone: 'text-rose-300',
       },
     ];
@@ -359,12 +364,12 @@ export function ClientActivationManagement({
     const q = search.trim().toLowerCase();
     return rows
       .filter((r) => {
-        if (filterMode === 'ready') return r.evalRes.eligibleForActivation && r.evalRes.lifecycleStatus !== 'ACTIVE';
-        if (filterMode === 'active') return r.evalRes.lifecycleStatus === 'ACTIVE';
-        if (filterMode === 'pending_email') return r.evalRes.lifecycleStatus === 'PENDING_EMAIL_VERIFICATION';
-        if (filterMode === 'pending_review') return r.evalRes.lifecycleStatus === 'PENDING_ADMIN_APPROVAL';
-        if (filterMode === 'issues') return r.evalRes.lifecycleStatus === 'CORRECTION_REQUIRED' || r.evalRes.failedChecks.includes('policy_metadata');
-        if (filterMode === 'blocked') return r.evalRes.lifecycleStatus === 'REJECTED' || r.evalRes.lifecycleStatus === 'SUSPENDED';
+        if (filterMode === 'ready') return r.evalRes.lifecycleStatus === 'ACTIVATION_READY' || (r.evalRes.eligibleForActivation && !isActiveLifecycleStatus(r.evalRes.lifecycleStatus));
+        if (filterMode === 'active') return r.evalRes.lifecycleStatus === 'ACTIVE_VERIFIED';
+        if (filterMode === 'pending_email') return r.evalRes.lifecycleStatus === 'PENDING_EMAIL';
+        if (filterMode === 'pending_review') return r.evalRes.lifecycleStatus === 'ACTIVE_REVIEW_PENDING';
+        if (filterMode === 'issues') return r.evalRes.lifecycleStatus === 'CORRECTION_REQUIRED' || r.evalRes.failedChecks.includes('policies_accepted');
+        if (filterMode === 'blocked') return r.evalRes.lifecycleStatus === 'SUSPENDED';
         return true;
       })
       .filter((r) => {
@@ -605,7 +610,7 @@ export function ClientActivationManagement({
             Client Activation &amp; Workplace Access Management
           </h1>
           <p className="text-xs text-[#94A3B8] mt-1">
-            Automatic 14-point production checklist, backend-verified activation gate, recovery tools, and signed revocable workplace links.
+            5-point essential activation checklist, backend-verified activation &amp; post-activation verification, recovery tools, and signed revocable workplace links.
           </p>
         </div>
       </div>
@@ -676,7 +681,7 @@ export function ClientActivationManagement({
               <tbody className="divide-y divide-white/[0.05]">
                 {filteredRows.map(({ client, evalRes, refNumber }) => {
                   const ratioTone =
-                    evalRes.lifecycleStatus === 'ACTIVE'
+                    isActiveLifecycleStatus(evalRes.lifecycleStatus)
                       ? 'text-[#00D98B]'
                       : evalRes.eligibleForActivation
                         ? 'text-[#38BDF8]'
@@ -771,11 +776,11 @@ export function ClientActivationManagement({
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-bold text-[#F8FAFC]">
-                    1. Automatic 14-Point Activation Checklist
+                    1. Essential 5-Point Activation Checklist
                   </h3>
                   <p className="text-[11px] text-[#94A3B8] mt-0.5">
                     {detailEval
-                      ? `${detailEval.passedCount} of ${detailEval.totalCount} requirements satisfied · Evaluated ${fmtDateTime(detailEval.evaluatedAtIso)}`
+                      ? `${detailEval.passedCount} of ${detailEval.totalCount} essential requirements satisfied · Evaluated ${fmtDateTime(detailEval.evaluatedAtIso)}`
                       : 'Evaluating live Firestore records...'}
                   </p>
                 </div>
@@ -796,32 +801,63 @@ export function ClientActivationManagement({
                   Checking live Firestore &amp; backend eligibility...
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {detailEval.checks.map((c) => (
-                    <div
-                      key={c.key}
-                      className={`p-3 rounded-xl border text-xs ${
-                        c.passed
-                          ? 'bg-[#00D98B]/[0.05] border-[#00D98B]/20'
-                          : 'bg-rose-500/[0.06] border-rose-500/25'
-                      }`}
-                    >
-                      <div className="flex items-start gap-2">
-                        {c.passed ? (
-                          <CheckCircle2 className="w-4 h-4 text-[#00D98B] shrink-0 mt-0.5" />
-                        ) : (
-                          <XCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                        )}
-                        <div className="min-w-0">
-                          <p className="font-semibold text-[#F8FAFC] leading-snug">{c.label}</p>
-                          <p className="text-[11px] text-[#94A3B8] mt-0.5 leading-relaxed">{c.detail}</p>
-                          {c.timestampIso && (
-                            <p className="text-[10px] text-[#64748B] mt-0.5">{fmtDateTime(c.timestampIso)}</p>
+                <div className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {detailEval.essentialChecks.map((c) => (
+                      <div
+                        key={c.key}
+                        className={`p-3 rounded-xl border text-xs ${
+                          c.passed
+                            ? 'bg-[#00D98B]/[0.05] border-[#00D98B]/20'
+                            : 'bg-rose-500/[0.06] border-rose-500/25'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2">
+                          {c.passed ? (
+                            <CheckCircle2 className="w-4 h-4 text-[#00D98B] shrink-0 mt-0.5" />
+                          ) : (
+                            <XCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                           )}
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[#F8FAFC] leading-snug">{c.label}</p>
+                            <p className="text-[11px] text-[#94A3B8] mt-0.5 leading-relaxed">{c.detail}</p>
+                            {c.timestampIso && (
+                              <p className="text-[10px] text-[#64748B] mt-0.5">{fmtDateTime(c.timestampIso)}</p>
+                            )}
+                          </div>
                         </div>
                       </div>
+                    ))}
+                  </div>
+                  <div className="pt-3 border-t border-white/[0.06] space-y-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[#38BDF8]">
+                      Post-Activation Review Items (Non-Blocking)
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {detailEval.postActivationChecks.map((c) => (
+                        <div
+                          key={c.key}
+                          className={`p-2.5 rounded-xl border text-xs ${
+                            c.passed
+                              ? 'bg-[#00D98B]/[0.04] border-[#00D98B]/15'
+                              : 'bg-white/[0.02] border-white/[0.08]'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2">
+                            {c.passed ? (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-[#00D98B] shrink-0 mt-0.5" />
+                            ) : (
+                              <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0 mt-0.5" />
+                            )}
+                            <div className="min-w-0">
+                              <p className="font-medium text-[#CBD5E1] leading-snug">{c.label}</p>
+                              <p className="text-[11px] text-[#94A3B8] mt-0.5 leading-relaxed">{c.detail}</p>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                  </div>
                 </div>
               )}
 
@@ -837,7 +873,7 @@ export function ClientActivationManagement({
             <div className="glass-panel rounded-2xl p-5 space-y-3 border border-[#00D98B]/20">
               <h3 className="text-sm font-bold text-[#F8FAFC]">2. Final Account Activation &amp; Governance</h3>
               <p className="text-xs text-[#94A3B8]">
-                Activation runs a server-side validation across all mandatory requirements before granting ACTIVE status and initializing the workplace.
+                Activation runs a server-side validation across the 5 essential requirements. Post-activation review items do not block basic workplace access; marking verified here promotes the client to ACTIVE_VERIFIED.
               </p>
               <input
                 type="text"
@@ -849,12 +885,12 @@ export function ClientActivationManagement({
               <div className="flex flex-wrap gap-2 pt-1">
                 <button
                   type="button"
-                  disabled={busyAction !== null || detailEval?.lifecycleStatus === 'ACTIVE'}
+                  disabled={busyAction !== null || detailEval?.lifecycleStatus === 'ACTIVE_VERIFIED'}
                   onClick={() => void handleActivate()}
                   className="cta-emerald-glow inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00D98B] text-[#050A12] text-xs font-bold disabled:opacity-50 cursor-pointer"
                 >
                   {busyAction === 'activate' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
-                  {detailEval?.lifecycleStatus === 'ACTIVE' ? 'Account Already ACTIVE' : 'Verify & Activate Account'}
+                  {detailEval?.lifecycleStatus === 'ACTIVE_VERIFIED' ? 'Account ACTIVE_VERIFIED' : 'Verify & Mark ACTIVE_VERIFIED'}
                 </button>
                 <button
                   type="button"
@@ -902,7 +938,7 @@ export function ClientActivationManagement({
                     3. Direct Client Workplace Link
                   </h3>
                   <p className="text-[11px] text-[#94A3B8] mt-0.5">
-                    Signed, expiring, revocable link to <span className="font-mono text-[#CBD5E1]">/client</span>. Enforces login, email verification, approval, and ACTIVE status.
+                    Signed, expiring, revocable link to <span className="font-mono text-[#CBD5E1]">/client</span>. Enforces login, email verification, and active status (ACTIVE_REVIEW_PENDING or ACTIVE_VERIFIED).
                   </p>
                 </div>
               </div>
@@ -1118,9 +1154,9 @@ export function ClientActivationManagement({
                     onChange={(e) => setExceptionKey(e.target.value)}
                     className="tp-input"
                   >
-                    <option value="phone_validation" className="bg-[#080F1B]">Phone validation</option>
-                    <option value="personal_info" className="bg-[#080F1B]">Personal info</option>
-                    <option value="policy_metadata" className="bg-[#080F1B]">Policy metadata</option>
+                    <option value="detailed_profile" className="bg-[#080F1B]">Detailed profile</option>
+                    <option value="phone_verification" className="bg-[#080F1B]">Phone verification</option>
+                    <option value="supporting_documents" className="bg-[#080F1B]">Supporting documents</option>
                   </select>
                   <input
                     type="text"
