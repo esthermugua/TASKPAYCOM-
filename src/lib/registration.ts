@@ -28,36 +28,139 @@ import type {
 
 export const WORKPLACE_ACTIVATION_WELCOME_TITLE = 'Welcome to TASKPAY.COM!';
 export const WORKPLACE_ACTIVATION_WELCOME_BODY =
-  'Your client account is now active and ready to use. Our team may complete a routine post-activation review in the background while you access your workplace.';
+  'Your client account has been reviewed and activated. You now have full access to your TASKPAY.COM workplace.';
+
+export type ManualStatus = import('../types/registration').ManualAccountStatus;
+
+export const MANUAL_STATUS_LABELS: Record<ManualStatus, string> = {
+  pending_activation: 'Pending Activation',
+  under_review: 'Under Review',
+  information_required: 'Information Required',
+  active: 'Active',
+  rejected: 'Rejected',
+  suspended: 'Suspended',
+};
+
+export const MANUAL_STATUS_BADGES: Record<ManualStatus, string> = {
+  pending_activation: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+  under_review: 'bg-[#38BDF8]/15 text-[#38BDF8] border-[#38BDF8]/30',
+  information_required: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
+  active: 'bg-[#00D98B]/15 text-[#00D98B] border-[#00D98B]/30',
+  rejected: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+  suspended: 'bg-rose-500/20 text-rose-200 border-rose-500/40',
+};
+
+export const MANUAL_STATUS_DESCRIPTIONS: Record<ManualStatus, string> = {
+  pending_activation:
+    'Your registration has been received and is awaiting manual review and activation by a TASKPAY.COM administrator or assigned staff reviewer.',
+  under_review:
+    'An authorized TASKPAY.COM reviewer is currently reviewing your registration details. You will be notified once your account is activated.',
+  information_required:
+    'Our review team requires additional information before approving and activating your account. Please review the request below.',
+  active:
+    'Your account has been activated and you have full access to the TASKPAY.COM client workplace.',
+  rejected:
+    'Your registration was not approved. Review the reason below or contact support for assistance.',
+  suspended:
+    'Your account is currently suspended. Only a Super Admin can restore access. Contact support for assistance.',
+};
 
 export const ACCOUNT_LIFECYCLE_LABELS: Record<AccountLifecycleStatus, string> = {
-  PENDING_EMAIL: 'Pending Email Verification',
-  ACTIVATION_READY: 'Activation Ready',
-  ACTIVE_REVIEW_PENDING: 'Active (Review Pending)',
-  ACTIVE_VERIFIED: 'Active (Verified)',
-  CORRECTION_REQUIRED: 'Correction Required',
+  pending_activation: 'Pending Activation',
+  under_review: 'Under Review',
+  information_required: 'Information Required',
+  active: 'Active',
+  rejected: 'Rejected',
+  suspended: 'Suspended',
+  PENDING_EMAIL: 'Pending Activation',
+  ACTIVATION_READY: 'Pending Activation',
+  ACTIVE_REVIEW_PENDING: 'Active',
+  ACTIVE_VERIFIED: 'Active',
+  CORRECTION_REQUIRED: 'Information Required',
   SUSPENDED: 'Suspended',
   // Legacy aliases retained for backward-compatible display
-  PENDING_EMAIL_VERIFICATION: 'Pending Email Verification',
-  PENDING_ADMIN_APPROVAL: 'Pending Post-Activation Review',
-  APPROVED: 'Activation Ready',
-  ACTIVE: 'Active (Verified)',
-  REJECTED: 'Suspended',
+  PENDING_EMAIL_VERIFICATION: 'Pending Activation',
+  PENDING_ADMIN_APPROVAL: 'Pending Activation',
+  APPROVED: 'Active',
+  ACTIVE: 'Active',
+  REJECTED: 'Rejected',
 };
 
 export function isActiveLifecycleStatus(status?: string | null): boolean {
   return (
+    status === 'active' ||
+    status === 'ACTIVE' ||
     status === 'ACTIVE_REVIEW_PENDING' ||
     status === 'ACTIVE_VERIFIED' ||
-    status === 'ACTIVE'
+    status === 'APPROVED'
   );
 }
 
 /**
- * Single authoritative account lifecycle state evaluator using the 6 canonical statuses:
- * PENDING_EMAIL, ACTIVATION_READY, ACTIVE_REVIEW_PENDING, ACTIVE_VERIFIED,
- * CORRECTION_REQUIRED, SUSPENDED.
- * Basic workplace access requires ONLY the 5 essential checks — never admin pre-approval.
+ * Normalizes any existing or legacy client record into one of the 5 canonical
+ * manual statuses while strictly preserving existing active accounts:
+ * - suspended/disabled -> 'suspended'
+ * - rejected -> 'rejected'
+ * - active / ACTIVE / ACTIVE_VERIFIED / ACTIVE_REVIEW_PENDING / approved / legacy active -> 'active'
+ * - under_review -> 'under_review'
+ * - everything else (pending, PENDING_EMAIL, ACTIVATION_READY, PENDING_ADMIN_APPROVAL, CORRECTION_REQUIRED) -> 'pending_activation'
+ */
+export function normalizeManualAccountStatus(
+  profile?: Partial<UserProfile> | null,
+): ManualStatus {
+  if (!profile) return 'pending_activation';
+  const rawStatus = String(profile.status || '').toLowerCase();
+  const rawLifecycle = String(profile.accountLifecycleStatus || '');
+  const rawApproval = String(profile.approvalStatus || '').toLowerCase();
+
+  if (
+    rawStatus === 'suspended' ||
+    rawStatus === 'disabled' ||
+    rawLifecycle === 'suspended' ||
+    rawLifecycle === 'SUSPENDED'
+  ) {
+    return 'suspended';
+  }
+  if (
+    rawApproval === 'rejected' ||
+    rawLifecycle === 'rejected' ||
+    rawLifecycle === 'REJECTED'
+  ) {
+    return 'rejected';
+  }
+  if (profile.role && profile.role !== 'client') {
+    return 'active';
+  }
+  if (
+    rawLifecycle === 'active' ||
+    rawLifecycle === 'ACTIVE' ||
+    rawLifecycle === 'ACTIVE_VERIFIED' ||
+    rawLifecycle === 'ACTIVE_REVIEW_PENDING' ||
+    rawApproval === 'approved' ||
+    (profile.onboardingComplete === true &&
+      rawStatus === 'active' &&
+      !rawApproval &&
+      !profile.registrationSubmittedAt)
+  ) {
+    return 'active';
+  }
+  if (
+    rawLifecycle === 'information_required' ||
+    rawLifecycle === 'CORRECTION_REQUIRED' ||
+    rawApproval === 'changes_requested'
+  ) {
+    return 'information_required';
+  }
+  if (rawLifecycle === 'under_review') {
+    return 'under_review';
+  }
+  return 'pending_activation';
+}
+
+/**
+ * Single authoritative account lifecycle evaluator for the centralized
+ * manual activation system (canonical 6 statuses: pending_activation,
+ * under_review, information_required, active, rejected, suspended).
  */
 export function computeAccountLifecycleStatus(params: {
   accountExists: boolean;
@@ -74,43 +177,34 @@ export function computeAccountLifecycleStatus(params: {
   postActivationReviewStatus?: string;
   isLegacy?: boolean;
 }): import('../types/registration').CanonicalAccountLifecycleStatus {
-  if (!params.notSuspended || !params.notRejected || params.approvalStatus === 'rejected') {
-    return 'SUSPENDED';
+  if (!params.notSuspended || params.storedLifecycleStatus === 'suspended' || params.storedLifecycleStatus === 'SUSPENDED') {
+    return 'suspended';
+  }
+  if (!params.notRejected || params.approvalStatus === 'rejected' || params.storedLifecycleStatus === 'rejected' || params.storedLifecycleStatus === 'REJECTED') {
+    return 'rejected';
   }
   if (
-    params.approvalStatus === 'changes_requested' ||
-    params.storedLifecycleStatus === 'CORRECTION_REQUIRED'
-  ) {
-    return 'CORRECTION_REQUIRED';
-  }
-  if (params.isLegacy) return 'ACTIVE_VERIFIED';
-  if (!params.emailVerified) return 'PENDING_EMAIL';
-  if (
+    params.isLegacy ||
+    params.adminApproved ||
+    params.approvalStatus === 'approved' ||
+    params.storedLifecycleStatus === 'active' ||
+    params.storedLifecycleStatus === 'ACTIVE' ||
     params.storedLifecycleStatus === 'ACTIVE_VERIFIED' ||
-    params.postActivationReviewStatus === 'completed'
+    params.storedLifecycleStatus === 'ACTIVE_REVIEW_PENDING'
   ) {
-    return 'ACTIVE_VERIFIED';
+    return 'active';
   }
-  if (params.storedLifecycleStatus === 'ACTIVE_REVIEW_PENDING') {
-    return 'ACTIVE_REVIEW_PENDING';
+  if (
+    params.storedLifecycleStatus === 'information_required' ||
+    params.storedLifecycleStatus === 'CORRECTION_REQUIRED' ||
+    params.approvalStatus === 'changes_requested'
+  ) {
+    return 'information_required';
   }
-  if (params.storedLifecycleStatus === 'ACTIVE') {
-    return params.adminApproved ? 'ACTIVE_VERIFIED' : 'ACTIVE_REVIEW_PENDING';
+  if (params.storedLifecycleStatus === 'under_review') {
+    return 'under_review';
   }
-
-  const identityOk =
-    params.basicIdentitySaved !== undefined
-      ? params.basicIdentitySaved
-      : Boolean(params.accountExists && params.registrationComplete);
-  const policiesOk =
-    params.policiesAccepted !== undefined
-      ? params.policiesAccepted
-      : Boolean(params.registrationComplete);
-
-  if (params.accountExists && identityOk && policiesOk) {
-    return 'ACTIVATION_READY';
-  }
-  return 'PENDING_EMAIL';
+  return 'pending_activation';
 }
 
 export function purgeStaleRegistrationStorage(uid: string): void {
@@ -382,131 +476,125 @@ export function computeRegistrationState(params: {
     },
   ];
 
-  const essentialPassed = conditions.every((c) => c.passed);
-
-  const lifecycleStatus = computeAccountLifecycleStatus({
-    accountExists,
-    emailVerified,
-    basicIdentitySaved,
-    policiesAccepted,
-    registrationComplete: Boolean(profile?.onboardingComplete),
-    adminApproved:
-      Boolean(profile && (profile.role !== 'client' || isLegacy || profile.approvalStatus === 'approved')),
-    notSuspended,
-    notRejected,
-    approvalStatus: profile?.approvalStatus,
-    storedLifecycleStatus: profile?.accountLifecycleStatus,
-    postActivationReviewStatus: profile?.postActivationReviewStatus,
-    isLegacy,
-  });
-
-  const workplaceGranted =
-    lifecycleStatus === 'ACTIVE_REVIEW_PENDING' || lifecycleStatus === 'ACTIVE_VERIFIED';
-  const eligibleForAutoActivation =
-    essentialPassed && lifecycleStatus === 'ACTIVATION_READY';
+  const manualStatus = normalizeManualAccountStatus(profile);
+  const lifecycleStatus = manualStatus;
+  const workplaceGranted = manualStatus === 'active';
+  const eligibleForAutoActivation = false;
   const reviewPending =
-    lifecycleStatus === 'ACTIVE_REVIEW_PENDING' &&
-    profile?.postActivationReviewStatus !== 'completed';
+    manualStatus === 'pending_activation' ||
+    manualStatus === 'under_review' ||
+    manualStatus === 'information_required';
 
   let status: RegistrationStageStatus;
-  if (lifecycleStatus === 'SUSPENDED') {
-    status = profile?.approvalStatus === 'rejected' ? 'rejected' : 'suspended';
-  } else if (lifecycleStatus === 'CORRECTION_REQUIRED') {
+  if (manualStatus === 'suspended') {
+    status = 'suspended';
+  } else if (manualStatus === 'rejected') {
+    status = 'rejected';
+  } else if (manualStatus === 'active') {
+    status = 'activated';
+  } else if (
+    manualStatus === 'information_required' ||
+    profile?.approvalStatus === 'changes_requested' ||
+    profile?.missingInfoRequest
+  ) {
     status = 'corrections_requested';
-  } else if (lifecycleStatus === 'ACTIVE_VERIFIED') {
-    status = 'active_verified';
-  } else if (lifecycleStatus === 'ACTIVE_REVIEW_PENDING') {
-    status = 'active_review_pending';
-  } else if (lifecycleStatus === 'ACTIVATION_READY') {
-    status = 'activation_ready';
+  } else if (manualStatus === 'under_review') {
+    status = 'pending_admin_review';
   } else if (!emailVerified) {
     status = 'pending_email_verification';
   } else {
-    status = 'incomplete';
+    status = 'submitted';
   }
 
-  const meta = REGISTRATION_STATUS_META[status];
+  const meta = {
+    label: MANUAL_STATUS_LABELS[manualStatus],
+    badgeTone: MANUAL_STATUS_BADGES[manualStatus],
+    description: MANUAL_STATUS_DESCRIPTIONS[manualStatus],
+  };
 
   const steps: RegistrationTrackerStep[] = [
     {
       num: 1,
       key: 'account_created',
-      title: 'Account Created',
+      title: 'Registration Submitted',
       state: accountExists ? 'done' : 'active',
       detail: accountExists
-        ? `UID verified (${getRegistrationReference(profile)})`
-        : 'Create your Firebase account',
+        ? `Account saved (${getRegistrationReference(profile)})`
+        : 'Create your TASKPAY.COM account',
       timestampIso: profile?.registrationSubmittedAt || undefined,
     },
     {
       num: 2,
       key: 'email_verification',
-      title: 'Email Verification',
+      title: 'Email Verified',
       state: emailVerified ? 'done' : 'active',
       detail: emailVerified
-        ? 'Email verified via Firebase Auth'
-        : 'Verify your email address using the link sent to you',
+        ? 'Email confirmed via Firebase Authentication'
+        : 'Open the verification link sent to your email address',
       timestampIso: profile?.emailVerifiedAt || undefined,
     },
     {
       num: 3,
-      key: 'basic_identity',
-      title: 'Basic Identity & Policies',
-      state: basicIdentitySaved && policiesAccepted ? 'done' : emailVerified ? 'active' : 'pending',
+      key: 'admin_review',
+      title: 'Reviewer Assignment & Review',
+      state:
+        manualStatus === 'suspended' || manualStatus === 'rejected'
+          ? 'error'
+          : manualStatus === 'active'
+            ? 'done'
+            : manualStatus === 'under_review' || Boolean(profile?.assignedReviewerUid)
+              ? 'active'
+              : 'pending',
       detail:
-        basicIdentitySaved && policiesAccepted
-          ? 'Identity and policy acceptance timestamps saved'
-          : 'Complete basic identity details and accept Terms & Privacy',
-      timestampIso: profile?.termsAcceptedAt || profile?.privacyAcceptedAt || undefined,
+        manualStatus === 'active'
+          ? 'Reviewed and approved by TASKPAY.COM'
+          : manualStatus === 'rejected'
+            ? profile?.rejectionReason || 'Registration was rejected'
+            : manualStatus === 'suspended'
+              ? profile?.suspensionReason || 'Account is suspended'
+              : profile?.assignedReviewerUid
+                ? 'Assigned reviewer is evaluating your registration'
+                : 'Awaiting administrator or assigned staff review',
+      timestampIso: profile?.assignedAt || profile?.approvedAt || undefined,
     },
     {
       num: 4,
       key: 'account_activation',
-      title: 'Automatic Workplace Access',
-      state: workplaceGranted
-        ? 'done'
-        : eligibleForAutoActivation
-          ? 'active'
-          : 'pending',
-      detail: workplaceGranted
-        ? 'Basic workplace access active'
-        : eligibleForAutoActivation
-          ? 'All five essential checks passed — activating now'
-          : 'Opens automatically once the five essential checks pass',
+      title: 'Account Activation',
+      state:
+        manualStatus === 'active'
+          ? 'done'
+          : manualStatus === 'rejected' || manualStatus === 'suspended'
+            ? 'error'
+            : 'pending',
+      detail:
+        manualStatus === 'active'
+          ? 'Account activated for full workplace access'
+          : manualStatus === 'rejected'
+            ? 'Not approved for activation'
+            : manualStatus === 'suspended'
+              ? 'Access suspended by Super Admin'
+              : 'Manual activation by administrator or assigned staff',
       timestampIso: profile?.activatedAt || profile?.workplaceAccessGrantedAt || undefined,
     },
     {
       num: 5,
-      key: 'admin_review',
-      title: 'Post-Activation Review',
-      state:
-        lifecycleStatus === 'SUSPENDED'
-          ? 'error'
-          : lifecycleStatus === 'ACTIVE_VERIFIED'
-            ? 'done'
-            : workplaceGranted || lifecycleStatus === 'CORRECTION_REQUIRED'
-              ? 'active'
-              : 'not_required',
-      detail:
-        lifecycleStatus === 'ACTIVE_VERIFIED'
-          ? isLegacy
-            ? 'Verified existing client account'
-            : 'Post-activation review completed by administration'
-          : lifecycleStatus === 'CORRECTION_REQUIRED'
-            ? profile?.postActivationReviewNote || 'Requested updates awaiting submission'
-            : lifecycleStatus === 'SUSPENDED'
-              ? profile?.suspensionReason || profile?.statusReason || 'Account restricted'
-              : 'Routine background review (does not block basic access)',
-      timestampIso: profile?.postActivationReviewedAt || profile?.approvedAt || undefined,
+      key: 'workplace_access',
+      title: 'Client Workplace Access',
+      state: workplaceGranted ? 'done' : 'pending',
+      detail: workplaceGranted
+        ? 'Full access granted to TASKPAY.COM workplace'
+        : 'Unlocks immediately once your account is activated',
+      timestampIso: profile?.workplaceAccessGrantedAt || undefined,
     },
   ];
 
   const registrationStatus: ComputedRegistrationState['statuses']['registrationStatus'] =
-    !notSuspended
+    manualStatus === 'suspended'
       ? 'suspended'
-      : !notRejected
+      : manualStatus === 'rejected'
         ? 'rejected'
-        : lifecycleStatus === 'CORRECTION_REQUIRED'
+        : profile?.approvalStatus === 'changes_requested'
           ? 'corrections_requested'
           : basicIdentitySaved && policiesAccepted
             ? 'submitted'
@@ -515,13 +603,13 @@ export function computeRegistrationState(params: {
   const adminApprovalStatus: ComputedRegistrationState['statuses']['adminApprovalStatus'] =
     isLegacy
       ? 'legacy_approved'
-      : lifecycleStatus === 'ACTIVE_VERIFIED'
+      : manualStatus === 'active'
         ? 'approved'
-        : lifecycleStatus === 'CORRECTION_REQUIRED'
-          ? 'changes_requested'
-          : !notRejected
-            ? 'rejected'
-            : profile?.postActivationReviewStatus === 'in_review'
+        : manualStatus === 'rejected'
+          ? 'rejected'
+          : profile?.approvalStatus === 'changes_requested'
+            ? 'changes_requested'
+            : manualStatus === 'under_review'
               ? 'in_review'
               : 'pending';
 
@@ -535,17 +623,15 @@ export function computeRegistrationState(params: {
   const workplaceAccess: ComputedRegistrationState['statuses']['workplaceAccess'] =
     workplaceGranted
       ? 'granted'
-      : !notSuspended
+      : manualStatus === 'suspended'
         ? 'blocked_suspended'
-        : !notRejected
+        : manualStatus === 'rejected'
           ? 'blocked_rejected'
-          : lifecycleStatus === 'CORRECTION_REQUIRED'
+          : profile?.approvalStatus === 'changes_requested'
             ? 'blocked_corrections'
             : !emailVerified
               ? 'blocked_verification'
-              : !basicIdentitySaved
-                ? 'blocked_incomplete'
-                : 'blocked_policies';
+              : 'blocked_review';
 
   return {
     status,

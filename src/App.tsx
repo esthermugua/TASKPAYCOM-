@@ -35,7 +35,6 @@ import { AdminOverview } from './components/admin/AdminOverview';
 import { ClientManagement } from './components/admin/ClientManagement';
 import { ClientRegistrationManagement } from './components/admin/ClientRegistrationManagement';
 import { ClientActivationManagement } from './components/admin/ClientActivationManagement';
-import { PostActivationReviewAdmin } from './components/admin/PostActivationReviewAdmin';
 import { MarketplaceControl } from './components/admin/MarketplaceControl';
 import { AcademicMarketplaceAdmin } from './components/admin/AcademicMarketplaceAdmin';
 import { VideoOperations } from './components/admin/VideoOperations';
@@ -44,28 +43,35 @@ import { PolicyComplianceCentre, type ComplianceSection } from './components/adm
 import { MembershipManagementAdmin } from './components/admin/MembershipManagementAdmin';
 import { ReferralManagementAdmin } from './components/admin/ReferralManagementAdmin';
 import { ClientComplianceView } from './components/client/ClientComplianceView';
+import { ClientWelcomeModal } from './components/client/ClientWelcomeModal';
+import { WorkplaceGuidedTour } from './components/client/WorkplaceGuidedTour';
+import { WorkplaceGuideView } from './components/client/WorkplaceGuideView';
 import { loadClientActiveRestriction } from './lib/compliance';
 import {
   DEFAULT_MEMBERSHIP_SETTINGS,
   computeEffectiveMembershipStatus,
 } from './lib/membership';
 import {
-  WORKPLACE_ACTIVATION_WELCOME_BODY,
-  WORKPLACE_ACTIVATION_WELCOME_TITLE,
   computeRegistrationState,
   emitAdminRegistrationAlert,
   getRegistrationReference,
-  hasSeenWorkplaceWelcome,
-  isActiveLifecycleStatus,
-  markWorkplaceWelcomeSeen,
+  normalizeManualAccountStatus,
   purgeStaleRegistrationStorage,
   recordEmailVerifiedTimestamp,
 } from './lib/registration';
+import {
+  recordTutorialCompleted,
+  recordTutorialSkipped,
+  recordTutorialStarted,
+  recordTutorialStep,
+  recordWelcomePopupDismissed,
+  shouldShowApprovalWelcomePopup,
+} from './lib/onboardingProgress';
 import { authedFetch } from './lib/apiAuth';
-import { autoActivateClientAccount, recordWorkplaceLinkOpened } from './lib/activationChecklist';
+import { recordWorkplaceLinkOpened } from './lib/activationChecklist';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from './lib/firebase';
-import { CheckCircle2, CreditCard, LogOut } from 'lucide-react';
+import { CreditCard, LogOut } from 'lucide-react';
 import type { ClientRestrictionRecord } from './types/compliance';
 import type { ClientMembershipRecord, MembershipSettings } from './types/membershipReferral';
 import { FinanceControlCentre } from './components/admin/FinanceControlCentre';
@@ -114,9 +120,10 @@ function AppInner() {
     ...DEFAULT_MEMBERSHIP_SETTINGS,
   });
   const [membershipLoaded, setMembershipLoaded] = useState(false);
-  const [showRegSuccess, setShowRegSuccess] = useState(false);
-  const [gatedView, setGatedView] = useState<'status' | 'activation'>('status');
   const [dismissedWelcome, setDismissedWelcome] = useState(false);
+  const [replayWelcomeOpen, setReplayWelcomeOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+  const [tourStepIndex, setTourStepIndex] = useState(0);
   const [membershipBanner, setMembershipBanner] = useState<{
     settings: MembershipSettings;
     status: string;
@@ -299,7 +306,6 @@ function AppInner() {
             message: data.error || 'This workplace link belongs to a different TASKPAY.COM account.',
           });
         } else if (data.reason === 'account_not_active') {
-          setGatedView('status');
           setClientTab('registration_status');
           showToast('error', data.error || 'Complete your outstanding activation requirement to enter your workplace.');
         } else {
@@ -355,13 +361,7 @@ function AppInner() {
       setMembershipBanner(null);
       setClientMembership(null);
       setMembershipLoaded(false);
-      setShowRegSuccess(false);
       return;
-    }
-    try {
-      setShowRegSuccess(window.sessionStorage.getItem(`tp_reg_success_${firebaseUser.uid}`) === '1');
-    } catch {
-      setShowRegSuccess(false);
     }
 
     let cancelled = false;
@@ -435,53 +435,17 @@ function AppInner() {
     };
   }, [authReady, firebaseUser, role, profile?.registrationSubmittedAt]);
 
-  // Compute authoritative lifecycle state early so hooks can auto-activate & auto-admit active clients
-  const activeRegState =
+  // Compute authoritative manual account status for client access control
+  const activeManualStatus =
     firebaseUser && profile && role === 'client' && profile.uid === firebaseUser.uid
-      ? computeRegistrationState({
-          firebaseEmailVerified: Boolean(firebaseUser.emailVerified),
-          profile,
-          membership: clientMembership,
-          membershipSettings,
-          authUid: firebaseUser.uid,
-        })
+      ? normalizeManualAccountStatus(profile)
       : null;
 
-  const autoActivateAttemptedRef = useRef<string>('');
-
-  // Automatically activate clients who satisfy all 5 essential checks (including recovered pending accounts)
+  // Purge stale browser drafts once a client account has been manually activated
   useEffect(() => {
-    if (!authReady || !firebaseUser || !profile || role !== 'client' || !activeRegState) return;
-    if (!activeRegState.eligibleForAutoActivation) return;
-    if (autoActivateAttemptedRef.current === firebaseUser.uid) return;
-    autoActivateAttemptedRef.current = firebaseUser.uid;
-    void autoActivateClientAccount({
-      uid: firebaseUser.uid,
-      email: firebaseUser.email || profile.email || '',
-      profile,
-    }).then((res) => {
-      if (res.activated) {
-        purgeStaleRegistrationStorage(firebaseUser.uid);
-        setShowRegSuccess(false);
-        setClientTab('dashboard');
-        showToast('success', 'Welcome to TASKPAY.COM! Your account is now active.');
-        void refreshAccount();
-      } else {
-        autoActivateAttemptedRef.current = '';
-      }
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authReady, firebaseUser?.uid, role, activeRegState?.eligibleForAutoActivation]);
-
-  // Whenever the account is ACTIVE_REVIEW_PENDING or ACTIVE_VERIFIED, purge stale browser drafts /
-  // session flags so refreshes and logins land directly inside the workplace (never Step 5).
-  useEffect(() => {
-    if (!authReady || !firebaseUser || !activeRegState) return;
-    if (activeRegState.workplaceGranted && isActiveLifecycleStatus(activeRegState.lifecycleStatus)) {
-      purgeStaleRegistrationStorage(firebaseUser.uid);
-      setShowRegSuccess(false);
-    }
-  }, [authReady, firebaseUser, activeRegState?.workplaceGranted, activeRegState?.lifecycleStatus]);
+    if (!authReady || !firebaseUser || activeManualStatus !== 'active') return;
+    purgeStaleRegistrationStorage(firebaseUser.uid);
+  }, [authReady, firebaseUser, activeManualStatus]);
 
   // Persist emailVerifiedAt timestamp & notify admin review queue once verified
   useEffect(() => {
@@ -691,19 +655,7 @@ function AppInner() {
     );
   }
 
-  if (accountStatus === 'pending') {
-    if (profile?.role === 'client' && (profile.approvalStatus === 'changes_requested' || profile.approvalStatus === 'rejected')) {
-      return (
-        <>
-          <RegistrationStatusView
-            standalone={true}
-            onContactSupport={() => navigate('/contact')}
-            onToast={showToast}
-          />
-          <Toast toast={toast} onDismiss={() => setToast(null)} />
-        </>
-      );
-    }
+  if (accountStatus === 'pending' && profile?.role !== 'client') {
     return (
       <>
         <AccountStatusGate reason="pending" />
@@ -790,7 +742,10 @@ function AppInner() {
             />
           )}
           {adminTab === 'post_activation_review' && (
-            <PostActivationReviewAdmin onToast={showToast} />
+            <ClientActivationManagement
+              onToast={showToast}
+              initialClientUid={activationClientUid}
+            />
           )}
           {adminTab === 'registration_management' && (
             <ClientRegistrationManagement
@@ -1019,32 +974,18 @@ function AppInner() {
     );
   }
 
-  // Compute authoritative lifecycle using the 5 essential checks (post-activation review never blocks basic access)
-  const regState =
-    role === 'client'
-      ? computeRegistrationState({
-          firebaseEmailVerified: Boolean(firebaseUser.emailVerified),
-          profile,
-          membership: clientMembership,
-          membershipSettings,
-          authUid: firebaseUser.uid,
-        })
-      : null;
+  // Authoritative manual activation state (only 'active' grants client workplace access)
+  const manualStatus = role === 'client' ? normalizeManualAccountStatus(profile) : 'active';
+  const isFullyActiveClient = manualStatus === 'active';
 
-  const isFullyActiveClient = Boolean(
-    regState && regState.workplaceGranted && isActiveLifecycleStatus(regState.lifecycleStatus),
-  );
-
-  // Never send an already active or auto-activation-ready client back to Step 5 onboarding
-  if (!profile.onboardingComplete && !isFullyActiveClient && !regState?.eligibleForAutoActivation && role === 'client') {
+  // Simplified essential registration form for new clients who haven't submitted details yet
+  if (role === 'client' && !profile.onboardingComplete && manualStatus !== 'active' && manualStatus !== 'suspended') {
     return (
       <>
         <OnboardingFlow
           onComplete={(msg) => {
             purgeStaleRegistrationStorage(firebaseUser.uid);
-            setShowRegSuccess(!firebaseUser.emailVerified);
-            setGatedView('status');
-            setClientTab('dashboard');
+            setClientTab('registration_status');
             if (pathname !== '/client') {
               navigate('/client', true);
             }
@@ -1056,28 +997,13 @@ function AppInner() {
     );
   }
 
-  // Never trap an ACTIVE_REVIEW_PENDING or ACTIVE_VERIFIED client on the registration submission confirmation page
-  if (role === 'client' && showRegSuccess && !isFullyActiveClient) {
+  // Pending / Under Review / Information Required / Rejected clients see the clean manual activation status screen
+  if (role === 'client' && !isFullyActiveClient) {
     return (
       <>
-        <RegistrationSuccessPage
-          onViewStatus={() => {
-            purgeStaleRegistrationStorage(firebaseUser.uid);
-            setShowRegSuccess(false);
-            setGatedView('status');
-            setClientTab('registration_status');
-          }}
+        <RegistrationStatusView
+          standalone={true}
           onContactSupport={() => navigate('/contact')}
-          onEnterWorkplace={
-            isFullyActiveClient
-              ? () => {
-                  purgeStaleRegistrationStorage(firebaseUser.uid);
-                  setShowRegSuccess(false);
-                  setClientTab('dashboard');
-                  if (pathname !== '/client') navigate('/client', true);
-                }
-              : undefined
-          }
           onToast={showToast}
         />
         <Toast toast={toast} onDismiss={() => setToast(null)} />
@@ -1085,93 +1011,78 @@ function AppInner() {
     );
   }
 
+  // Keep computed state available for any active client workplace badges
+  const regState =
+    role === 'client'
+      ? computeRegistrationState({
+          firebaseEmailVerified: Boolean(firebaseUser.emailVerified),
+          profile,
+          membership: clientMembership,
+          membershipSettings,
+          authUid: firebaseUser.uid,
+        })
+      : null;
   if (role === 'client' && regState && !regState.isLegacy && !membershipLoaded) {
     return (
       <div className="min-h-screen bg-[#050A12] text-[#F8FAFC] flex flex-col items-center justify-center gap-4 relative overflow-hidden">
         <AmbientBackdrop />
         <div className="relative z-10 flex flex-col items-center gap-4">
           <BrandMark />
-          <p className="text-xs font-medium text-[#94A3B8]">Loading your TASKPAY.COM account status...</p>
+          <p className="text-xs font-medium text-[#94A3B8]">Loading your TASKPAY.COM workplace...</p>
         </div>
       </div>
     );
   }
 
-  if (role === 'client' && regState && !regState.isLegacy && membershipLoaded && !regState.workplaceGranted) {
-    const showActivationScreen =
-      (gatedView === 'activation' || search.includes('activationPayRef=')) &&
-      profile.approvalStatus === 'approved' &&
-      membershipSettings.activationRequired;
-
-    if (showActivationScreen) {
-      return (
-        <>
-          <div className="min-h-screen bg-[#050A12] text-[#F8FAFC] flex flex-col relative overflow-x-clip">
-            <AmbientBackdrop />
-            <header className="sticky top-0 z-20 glass-nav px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-              <BrandMark />
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => setGatedView('status')}
-                  className="glass-btn px-3 py-1.5 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] rounded-xl cursor-pointer"
-                >
-                  Registration Status
-                </button>
-                <button
-                  type="button"
-                  onClick={signOut}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
-                >
-                  <LogOut className="w-4 h-4" />
-                  Sign out
-                </button>
-              </div>
-            </header>
-            <main className="relative z-10 flex-1 max-w-5xl w-full mx-auto px-4 py-8 space-y-5">
-              <div className="rounded-2xl p-4 bg-amber-500/12 border border-amber-500/35 flex items-start gap-3">
-                <CreditCard className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
-                <div className="text-xs text-amber-100">
-                  <p className="font-bold text-[#F8FAFC]">Activate Your TASKPAY.COM Account</p>
-                  <p className="mt-0.5 text-amber-200/90">
-                    Your registration is approved. Complete your verified Paystack monthly activation payment ({membershipSettings.currency} {membershipSettings.monthlyFee}) to unlock full access to the Client Workplace.
-                  </p>
-                </div>
-              </div>
-              <MembershipActivationView
-                search={search}
-                onNavigate={navigate}
-                onToast={showToast}
-              />
-            </main>
-          </div>
-          <Toast toast={toast} onDismiss={() => setToast(null)} />
-        </>
-      );
-    }
-
-    return (
-      <>
-        <RegistrationStatusView
-          standalone={true}
-          onOpenActivation={
-            profile.approvalStatus === 'approved' && membershipSettings.activationRequired
-              ? () => setGatedView('activation')
-              : undefined
-          }
-          onContactSupport={() => navigate('/contact')}
-          onToast={showToast}
-        />
-        <Toast toast={toast} onDismiss={() => setToast(null)} />
-      </>
-    );
-  }
-
-  const shouldShowWelcome =
+  const autoWelcomeEligible =
     role === 'client' &&
     isFullyActiveClient &&
     !dismissedWelcome &&
-    !hasSeenWorkplaceWelcome(profile);
+    !tourOpen &&
+    shouldShowApprovalWelcomePopup(profile);
+  const shouldShowWelcome = autoWelcomeEligible || (role === 'client' && isFullyActiveClient && replayWelcomeOpen);
+
+  const handleCloseWelcome = () => {
+    setReplayWelcomeOpen(false);
+    setDismissedWelcome(true);
+    if (firebaseUser) {
+      purgeStaleRegistrationStorage(firebaseUser.uid);
+      void recordWelcomePopupDismissed(firebaseUser.uid, profile?.onboardingTriggerId);
+    }
+  };
+
+  const handleStartTour = (startIndex = 0) => {
+    setReplayWelcomeOpen(false);
+    setDismissedWelcome(true);
+    setTourStepIndex(startIndex);
+    setTourOpen(true);
+    if (firebaseUser) {
+      purgeStaleRegistrationStorage(firebaseUser.uid);
+      void recordTutorialStarted(firebaseUser.uid, profile?.onboardingTriggerId, startIndex + 1);
+    }
+  };
+
+  const handleTourStepChange = (nextIndex: number) => {
+    setTourStepIndex(nextIndex);
+    if (firebaseUser) {
+      void recordTutorialStep(firebaseUser.uid, nextIndex + 1);
+    }
+  };
+
+  const handleSkipTour = (stepNumber: number) => {
+    setTourOpen(false);
+    if (firebaseUser) {
+      void recordTutorialSkipped(firebaseUser.uid, stepNumber);
+    }
+  };
+
+  const handleFinishTour = () => {
+    setTourOpen(false);
+    if (firebaseUser) {
+      void recordTutorialCompleted(firebaseUser.uid);
+    }
+    showToast('success', 'Workplace tour completed! You can replay it anytime from Help / Workplace Guide.');
+  };
 
   return (
     <>
@@ -1181,55 +1092,20 @@ function AppInner() {
         onOpenAdmin={() => navigate(ROLE_ROUTES[role])}
         onOpenHome={() => navigate('/')}
       >
-        {shouldShowWelcome && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <div className="fixed inset-0 bg-[#050A12]/80 backdrop-blur-sm" />
-            <div className="relative w-full max-w-md glass-panel rounded-2xl p-8 text-center space-y-5 border border-[#00D98B]/30">
-              <div className="w-16 h-16 rounded-2xl bg-[#00D98B]/15 border border-[#00D98B]/30 text-[#00D98B] flex items-center justify-center mx-auto">
-                <CheckCircle2 className="w-8 h-8" />
-              </div>
-              <div className="space-y-3">
-                <h2 className="tp-page-title text-[#F8FAFC]">{WORKPLACE_ACTIVATION_WELCOME_TITLE}</h2>
-                <p className="text-sm text-[#CBD5E1] leading-relaxed">
-                  {WORKPLACE_ACTIVATION_WELCOME_BODY}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setDismissedWelcome(true);
-                  purgeStaleRegistrationStorage(firebaseUser.uid);
-                  void markWorkplaceWelcomeSeen(firebaseUser.uid);
-                }}
-                className="cta-emerald-glow w-full inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-[#00D98B] hover:bg-[#0BE897] text-[#050A12] text-sm font-bold cursor-pointer"
-              >
-                Open My Client Dashboard
-              </button>
-            </div>
-          </div>
-        )}
-        {role === 'client' &&
-          regState?.lifecycleStatus === 'ACTIVE_REVIEW_PENDING' &&
-          clientTab !== 'profile' && (
-            <div className="mb-5 rounded-2xl bg-[#38BDF8]/10 border border-[#38BDF8]/25 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-              <div className="text-[#BAE6FD]">
-                <p className="font-semibold text-[#F8FAFC]">
-                  Account Active · Post-Activation Review In Progress
-                </p>
-                <p className="mt-0.5 text-[#BAE6FD]/85">
-                  {profile.missingInfoRequest?.message ||
-                    'You have full basic workplace access while our team completes routine review. Phone verification is only required before withdrawals.'}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setClientTab('profile')}
-                className="px-3 py-1.5 rounded-lg bg-[#38BDF8]/20 hover:bg-[#38BDF8]/30 text-[#F8FAFC] font-semibold shrink-0 cursor-pointer"
-              >
-                Complete Profile
-              </button>
-            </div>
-          )}
+        <ClientWelcomeModal
+          open={shouldShowWelcome}
+          clientName={profile?.displayName}
+          onExplore={() => handleStartTour(0)}
+          onClose={handleCloseWelcome}
+        />
+        <WorkplaceGuidedTour
+          open={role === 'client' && isFullyActiveClient && tourOpen}
+          currentStepIndex={tourStepIndex}
+          onStepChange={handleTourStepChange}
+          onSelectTab={setClientTab}
+          onSkip={handleSkipTour}
+          onFinish={handleFinishTour}
+        />
         {workplaceLinkNotice && (
           <div
             className={`mb-5 rounded-2xl px-4 py-3.5 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
@@ -1304,6 +1180,13 @@ function AppInner() {
           />
         ) : clientTab === 'referrals' ? (
           <ReferAndEarnView onToast={showToast} />
+        ) : clientTab === 'help_guide' ? (
+          <WorkplaceGuideView
+            profile={profile}
+            onReplayWelcome={() => setReplayWelcomeOpen(true)}
+            onStartTour={(idx) => handleStartTour(idx ?? 0)}
+            onSelectTab={setClientTab}
+          />
         ) : clientTab === 'academic_requests' ? (
           <MyAcademicRequestsView
             search={search}

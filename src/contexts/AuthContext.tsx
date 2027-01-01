@@ -257,10 +257,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           department: initialDepartment.slice(0, 80),
           position: initialPosition.slice(0, 80),
           permissions: initialPermissions,
-          status: 'active',
+          status: initialRole === 'client' ? 'pending' : 'active',
           emailVerified: isVerified,
           onboardingComplete: initialRole !== 'client',
-          ...(initialRole === 'client' ? { approvalStatus: 'pending' } : {}),
+          ...(initialRole === 'client'
+            ? {
+                approvalStatus: 'pending',
+                accountLifecycleStatus: 'pending_activation',
+              }
+            : {}),
           tier: 'starter',
           currency: 'USD',
           country: (savedDraft?.country || '').slice(0, 80),
@@ -316,9 +321,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                 email: email.slice(0, 160),
                 displayName: payload.displayName,
                 role: initialRole,
-                status: 'active',
+                status: initialRole === 'client' ? 'pending' : 'active',
                 onboardingComplete: initialRole !== 'client',
-                ...(initialRole === 'client' ? { approvalStatus: 'pending' } : {}),
+                ...(initialRole === 'client'
+                  ? {
+                      approvalStatus: 'pending',
+                      accountLifecycleStatus: 'pending_activation',
+                    }
+                  : {}),
                 tier: 'starter',
                 currency: 'USD',
                 walletBalance: 0,
@@ -553,12 +563,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               return;
             }
             // Prevent a stale offline cache snapshot from regressing a server-confirmed
-            // completed, activated, or approved client back into onboarding Step 5.
+            // completed, activated, or approved client back into pending onboarding.
             const prevActive =
+              latestKnownProfile?.accountLifecycleStatus === 'active' ||
               latestKnownProfile?.accountLifecycleStatus === 'ACTIVE_REVIEW_PENDING' ||
               latestKnownProfile?.accountLifecycleStatus === 'ACTIVE_VERIFIED' ||
               latestKnownProfile?.accountLifecycleStatus === 'ACTIVE';
             const nextActive =
+              data.accountLifecycleStatus === 'active' ||
               data.accountLifecycleStatus === 'ACTIVE_REVIEW_PENDING' ||
               data.accountLifecycleStatus === 'ACTIVE_VERIFIED' ||
               data.accountLifecycleStatus === 'ACTIVE';

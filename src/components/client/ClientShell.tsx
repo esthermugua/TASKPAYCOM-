@@ -7,6 +7,7 @@ import {
   CreditCard,
   Gift,
   GraduationCap,
+  HelpCircle,
   History,
   Home,
   LayoutDashboard,
@@ -39,6 +40,7 @@ export type ClientTab =
   | 'compliance'
   | 'registration_status'
   | 'notifications'
+  | 'help_guide'
   | 'profile';
 
 interface ClientShellProps {
@@ -63,6 +65,7 @@ const NAV_ITEMS: { id: ClientTab; label: string; icon: typeof LayoutDashboard }[
   { id: 'registration_status', label: 'Registration Status', icon: UserCheck },
   { id: 'compliance', label: 'Account Status & Appeals', icon: ShieldCheck },
   { id: 'notifications', label: 'Notifications', icon: Bell },
+  { id: 'help_guide', label: 'Help / Workplace Guide', icon: HelpCircle },
   { id: 'profile', label: 'Profile & Security', icon: UserCheck },
 ];
 
@@ -134,6 +137,7 @@ export function ClientShell({ activeTab, onSelectTab, onOpenAdmin, onOpenHome, c
               <button
                 key={item.id}
                 type="button"
+                data-tour-id={`nav-${item.id}`}
                 title={isNarrow ? item.label : undefined}
                 onClick={() => {
                   onSelectTab(item.id);
@@ -194,6 +198,7 @@ export function ClientShell({ activeTab, onSelectTab, onOpenAdmin, onOpenHome, c
             </button>
             <button
               type="button"
+              data-tour-id="btn-sign-out"
               onClick={signOut}
               title="Sign out"
               className="glass-btn flex-1 w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-medium text-[#CBD5E1] hover:text-rose-300 rounded-xl cursor-pointer"
@@ -242,6 +247,7 @@ export function ClientShell({ activeTab, onSelectTab, onOpenAdmin, onOpenHome, c
 
           <button
             type="button"
+            data-tour-id="header-watch-videos"
             onClick={() => onSelectTab('videos')}
             className="cta-emerald-glow px-4 py-2 text-xs font-semibold text-[#050A12] bg-[#00D98B] hover:bg-[#0BE897] rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >

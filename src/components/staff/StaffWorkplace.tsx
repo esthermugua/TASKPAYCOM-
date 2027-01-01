@@ -59,11 +59,13 @@ import { StatusLabel } from '../StatusLabel';
 import { NotificationsView } from '../shared/NotificationsView';
 import { ProfileSecurityView } from '../shared/ProfileSecurityView';
 import { GmailSupportView } from '../shared/GmailSupportView';
+import { ClientActivationManagement } from '../admin/ClientActivationManagement';
 
 type StaffTab =
   | 'dashboard'
   | 'profile'
   | 'department'
+  | 'client_activations'
   | 'tasks'
   | 'support'
   | 'complaints'
@@ -94,6 +96,8 @@ export function StaffWorkplace({ onToast, onOpenClientView }: StaffWorkplaceProp
   const canSupport = hasPermission('manage_support');
   const canReviews = hasPermission('moderate_reviews') || hasPermission('manage_support');
   const canTasks = hasPermission('manage_tasks');
+  const canActivateClients =
+    hasPermission('review_assigned_clients') || hasPermission('activate_any_client');
 
   const [tab, setTab] = useState<StaffTab>('dashboard');
   const [loadingData, setLoadingData] = useState(true);
@@ -331,6 +335,7 @@ export function StaffWorkplace({ onToast, onOpenClientView }: StaffWorkplaceProp
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, allowed: true },
     { id: 'profile', label: 'My Profile', icon: UserCheck, allowed: true },
     { id: 'department', label: 'My Department', icon: Building2, allowed: true },
+    { id: 'client_activations', label: 'Assigned Activations', icon: ShieldCheck, allowed: canActivateClients },
     { id: 'tasks', label: 'Assigned Tasks', icon: PlaySquare, allowed: true },
     { id: 'support', label: 'Customer Support', icon: Headphones, allowed: canSupport },
     { id: 'complaints', label: 'Complaints Assigned', icon: AlertTriangle, allowed: canSupport },
@@ -1036,6 +1041,10 @@ export function StaffWorkplace({ onToast, onOpenClientView }: StaffWorkplaceProp
                 )}
               </div>
             </div>
+          )}
+
+          {tab === 'client_activations' && canActivateClients && (
+            <ClientActivationManagement onToast={onToast} />
           )}
 
           {tab === 'gmail' && (

@@ -126,6 +126,26 @@ export interface UserProfile {
   missingInfoRequest?: import('./registration').MissingInfoRequest | null;
   policyAcceptancesVerifiedAt?: string;
   recoveryMigratedAt?: string;
+  // Centralized manual activation & staff assignment fields
+  contactPhone?: string;
+  assignedReviewerUid?: string;
+  assignedReviewerName?: string;
+  assignedReviewerEmail?: string;
+  assignedAt?: string;
+  assignedBy?: string;
+  activatedByUid?: string;
+  activatedByEmail?: string;
+  internalReviewNotes?: string;
+  // Approval-triggered welcome popup & interactive workplace onboarding progress
+  onboardingTriggerId?: string;
+  onboardingTriggeredAt?: string;
+  welcomePopupSeen?: boolean;
+  welcomePopupSeenAt?: string;
+  tutorialStarted?: boolean;
+  tutorialCompleted?: boolean;
+  tutorialCompletedAt?: string;
+  currentTutorialStep?: number;
+  lastTutorialUpdate?: string;
   lastActivityAt?: Timestamp | null;
   lastLoginAt?: Timestamp | null;
   createdAt?: Timestamp | null;

@@ -111,7 +111,192 @@ function sha256Hex(value: string): string {
 }
 
 function isActiveLifecycleStatus(status: string): boolean {
-  return status === 'ACTIVE_REVIEW_PENDING' || status === 'ACTIVE_VERIFIED' || status === 'ACTIVE';
+  return (
+    status === 'active' ||
+    status === 'ACTIVE' ||
+    status === 'ACTIVE_REVIEW_PENDING' ||
+    status === 'ACTIVE_VERIFIED' ||
+    status === 'APPROVED'
+  );
+}
+
+function normalizeManualStatusFields(u: Record<string, FirestoreValue> | undefined): 'pending_activation' | 'under_review' | 'information_required' | 'active' | 'rejected' | 'suspended' {
+  if (!u) return 'pending_activation';
+  const rawStatus = getStr(u, 'status').toLowerCase();
+  const rawLifecycle = getStr(u, 'accountLifecycleStatus');
+  const rawApproval = getStr(u, 'approvalStatus').toLowerCase();
+  const onboardingComplete = getBool(u, 'onboardingComplete');
+  const submittedAt = getStr(u, 'registrationSubmittedAt');
+
+  if (
+    rawStatus === 'suspended' ||
+    rawStatus === 'disabled' ||
+    rawLifecycle === 'suspended' ||
+    rawLifecycle === 'SUSPENDED'
+  ) {
+    return 'suspended';
+  }
+  if (
+    rawApproval === 'rejected' ||
+    rawLifecycle === 'rejected' ||
+    rawLifecycle === 'REJECTED'
+  ) {
+    return 'rejected';
+  }
+  if (
+    rawLifecycle === 'active' ||
+    rawLifecycle === 'ACTIVE' ||
+    rawLifecycle === 'ACTIVE_VERIFIED' ||
+    rawLifecycle === 'ACTIVE_REVIEW_PENDING' ||
+    rawApproval === 'approved' ||
+    (onboardingComplete && rawStatus === 'active' && !rawApproval && !submittedAt)
+  ) {
+    return 'active';
+  }
+  if (
+    rawLifecycle === 'information_required' ||
+    rawLifecycle === 'CORRECTION_REQUIRED' ||
+    rawApproval === 'changes_requested'
+  ) {
+    return 'information_required';
+  }
+  if (rawLifecycle === 'under_review') {
+    return 'under_review';
+  }
+  return 'pending_activation';
+}
+
+function normalizeActorLabel(email: string, uid: string): string {
+  const cleanEmail = String(email || '').trim();
+  if (cleanEmail.length >= 3) return cleanEmail.slice(0, 160);
+  const cleanUid = String(uid || 'system').trim();
+  return (cleanUid.length >= 3 ? cleanUid : `uid_${cleanUid}`).slice(0, 160);
+}
+
+function sanitizeFirestoreErrorDetail(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = JSON.parse(trimmed) as { error?: { code?: number; status?: string; message?: string } };
+    if (parsed?.error) {
+      const code = parsed.error.code ? `${parsed.error.code} ` : '';
+      const status = parsed.error.status ? `${parsed.error.status}: ` : '';
+      const msg = String(parsed.error.message || '').replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]');
+      return `${code}${status}${msg}`.trim().slice(0, 260);
+    }
+  } catch {
+    // plain text error body
+  }
+  return trimmed
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]')
+    .replace(/\s+/g, ' ')
+    .slice(0, 260);
+}
+
+async function commitAtomicManualActivationBatch(params: {
+  idToken: string;
+  clientUid: string;
+  userFields: Record<string, FirestoreValue>;
+  audit: {
+    id: string;
+    actorUid: string;
+    actorEmail: string;
+    action: string;
+    targetId: string;
+    summary: string;
+    previousValue: string;
+    newValue: string;
+    reason: string;
+  };
+  notification?: {
+    id: string;
+    userId: string;
+    targetRole: 'user' | 'staff' | 'admin' | 'client' | 'all';
+    title: string;
+    message: string;
+    category: 'system' | 'security';
+    createdBy: string;
+  };
+}): Promise<{ ok: boolean; status: number; error?: string; targets: string[] }> {
+  const baseUrl = getFirestoreBaseUrl();
+  const safeActor = normalizeActorLabel(params.audit.actorEmail, params.audit.actorUid);
+  const safeSummary = String(params.audit.summary || '').trim().length >= 4
+    ? String(params.audit.summary).trim()
+    : `Activation action: ${params.audit.action}`;
+  const safeAuditId = params.audit.id.slice(0, 128);
+  const safeTargetId = params.audit.targetId.slice(0, 128);
+  const targets = [`users/${params.clientUid}`, `auditLogs/${safeAuditId}`];
+
+  const writes: Array<Record<string, unknown>> = [
+    {
+      update: {
+        name: getFirestoreDocName(`users/${encodeURIComponent(params.clientUid)}`),
+        fields: params.userFields,
+      },
+      updateMask: { fieldPaths: Object.keys(params.userFields) },
+      currentDocument: { exists: true },
+      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+    },
+    {
+      update: {
+        name: getFirestoreDocName(`auditLogs/${encodeURIComponent(safeAuditId)}`),
+        fields: {
+          id: toStringValue(safeAuditId, 128),
+          actorUid: toStringValue(params.audit.actorUid, 128),
+          actorEmail: toStringValue(safeActor, 160),
+          action: toStringValue(params.audit.action, 80),
+          targetType: toStringValue('client_activation', 60),
+          targetId: toStringValue(safeTargetId, 128),
+          summary: toStringValue(safeSummary, 400),
+          previousValue: toStringValue(params.audit.previousValue, 400),
+          newValue: toStringValue(params.audit.newValue, 400),
+          reason: toStringValue(params.audit.reason, 400),
+          result: toStringValue('success', 40),
+        },
+      },
+      currentDocument: { exists: false },
+      updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+    },
+  ];
+  if (params.notification) {
+    const safeNotifId = params.notification.id.slice(0, 128);
+    targets.push(`notifications/${safeNotifId}`);
+    writes.push({
+      update: {
+        name: getFirestoreDocName(`notifications/${encodeURIComponent(safeNotifId)}`),
+        fields: {
+          id: toStringValue(safeNotifId, 128),
+          userId: toStringValue(params.notification.userId, 128),
+          targetRole: toStringValue(params.notification.targetRole, 40),
+          title: toStringValue(params.notification.title, 120),
+          message: toStringValue(params.notification.message, 500),
+          category: toStringValue(params.notification.category, 40),
+          read: toBoolValue(false),
+          createdBy: toStringValue(normalizeActorLabel(params.notification.createdBy, params.audit.actorUid), 160),
+        },
+      },
+      currentDocument: { exists: false },
+      updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+    });
+  }
+  const resp = await fetch(`${baseUrl}:commit`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${params.idToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ writes }),
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    return {
+      ok: false,
+      status: resp.status,
+      error: sanitizeFirestoreErrorDetail(errText),
+      targets,
+    };
+  }
+  return { ok: true, status: resp.status, targets };
 }
 
 function normalizeServerLifecycle(params: {
@@ -815,145 +1000,671 @@ export function registerActivationRoutes(app: Express): void {
     });
   });
 
-  // 2. Automatic self-activation once ALL 5 essential checks succeed (sets ACTIVE_REVIEW_PENDING only)
-  app.post('/api/activation/auto-activate', async (req: Request, res: Response) => {
+  // 2. Assign/unassign staff reviewer for a pending client registration (Super Admin ONLY)
+  app.post('/api/activation/assign-reviewer', async (req: Request, res: Response) => {
     const caller = await verifyFirebaseBearerToken(req);
-    if (!caller) {
-      res.status(401).json({ activated: false, error: 'Valid Firebase authentication token required.' });
+    if (!caller || !caller.emailVerified) {
+      res.status(401).json({ error: 'Verified Super Admin session required.' });
       return;
     }
-    if (!caller.emailVerified) {
-      res.status(400).json({
-        activated: false,
-        lifecycleStatus: 'PENDING_EMAIL',
-        failedChecks: ['email_verified'],
-        error: 'Verify your email address before activating your account.',
-      });
+    const rbac = await verifyCallerIsAdmin(caller);
+    if (!rbac.isSuperAdmin) {
+      res.status(403).json({ error: 'Only a Super Admin can assign or reassign client reviewers.' });
       return;
     }
 
-    const evalRes = await evaluateServerActivationState({
-      clientUid: caller.uid,
-      idToken: caller.idToken,
-      isCallerSelf: true,
-      callerEmailVerified: caller.emailVerified,
-    });
-    if (!evalRes.ok) {
-      res.status(evalRes.statusCode).json({ activated: false, error: evalRes.error });
+    const body = (req.body || {}) as {
+      clientUid?: string;
+      reviewerUid?: string | null;
+      markUnderReview?: boolean;
+      reason?: string;
+    };
+    const clientUid = String(body.clientUid || '').trim();
+    const reviewerUid = body.reviewerUid ? String(body.reviewerUid).trim() : '';
+    const customReason = String(body.reason || '').trim().slice(0, 400);
+
+    if (!SAFE_ID_RE.test(clientUid)) {
+      res.status(400).json({ error: 'Valid clientUid is required.' });
+      return;
+    }
+    if (reviewerUid && !SAFE_ID_RE.test(reviewerUid)) {
+      res.status(400).json({ error: 'Valid reviewerUid is required.' });
       return;
     }
 
-    // Never touch suspended or correction-required accounts
-    if (evalRes.lifecycleStatus === 'SUSPENDED') {
-      res.status(403).json({
-        activated: false,
-        lifecycleStatus: 'SUSPENDED',
-        failedChecks: evalRes.failedChecks,
-        error: 'This account has an active security restriction or suspension.',
+    const clientRes = await fetchFirestoreDoc(`users/${encodeURIComponent(clientUid)}`, caller.idToken);
+    if (!clientRes.ok || !clientRes.doc?.fields) {
+      const status = clientRes.ok ? 404 : clientRes.status;
+      res.status(status).json({
+        error:
+          status === 403
+            ? `Permission denied reading users/${clientUid}. Verify deployed Firestore rules and Super Admin role.`
+            : `Unable to load client users/${clientUid}.`,
+        step: 'fetch_client',
+        path: `users/${clientUid}`,
       });
       return;
     }
-    if (evalRes.lifecycleStatus === 'CORRECTION_REQUIRED') {
-      res.status(409).json({
-        activated: false,
-        lifecycleStatus: 'CORRECTION_REQUIRED',
-        failedChecks: evalRes.failedChecks,
-        error: 'Administrator corrections are required before returning to active status.',
-      });
-      return;
-    }
-
-    // Idempotent return if already active
-    if (isActiveLifecycleStatus(evalRes.lifecycleStatus)) {
-      const existingActivatedAt = getStr(evalRes.rawUserFields, 'activatedAt') || getStr(evalRes.rawUserFields, 'workplaceAccessGrantedAt') || new Date().toISOString();
-      res.json({
-        activated: true,
-        alreadyActive: true,
-        committedOnServer: false,
-        clientUid: caller.uid,
-        lifecycleStatus: evalRes.lifecycleStatus,
-        activatedAtIso: existingActivatedAt,
-      });
-      return;
-    }
-
-    if (!evalRes.eligibleForAutoActivation) {
-      res.status(400).json({
-        activated: false,
-        lifecycleStatus: evalRes.lifecycleStatus,
-        failedChecks: evalRes.failedChecks,
-        essentialChecks: evalRes.essentialChecks,
-        error: `Cannot activate account yet. Missing requirement(s): ${evalRes.failedChecks.join(', ')}.`,
-      });
+    const cFields = clientRes.doc.fields;
+    if (getStr(cFields, 'role') !== 'client') {
+      res.status(400).json({ error: 'Reviewer assignment only applies to client accounts.' });
       return;
     }
 
     const nowIso = new Date().toISOString();
-    const u = evalRes.rawUserFields || {};
-    const existingLifecycle = getStr(u, 'accountLifecycleStatus');
-    const isRecovery = Boolean(
-      existingLifecycle === 'PENDING_ADMIN_APPROVAL' ||
-        existingLifecycle === 'PENDING_EMAIL_VERIFICATION' ||
-        existingLifecycle === 'APPROVED',
-    );
-    const receipt = crypto
-      .createHmac('sha256', ACTIVATION_RECEIPT_SECRET)
-      .update(`auto-activate|${caller.uid}|${nowIso}|ACTIVE_REVIEW_PENDING`)
-      .digest('hex');
+    let reviewerName = '';
+    let reviewerEmail = '';
+    if (reviewerUid) {
+      const revRes = await fetchFirestoreDoc(`users/${encodeURIComponent(reviewerUid)}`, caller.idToken);
+      if (!revRes.ok || !revRes.doc?.fields) {
+        const status = revRes.ok ? 404 : revRes.status;
+        res.status(status).json({
+          error:
+            status === 403
+              ? `Permission denied reading reviewer users/${reviewerUid}.`
+              : 'Selected reviewer account was not found.',
+          step: 'fetch_reviewer',
+          path: `users/${reviewerUid}`,
+        });
+        return;
+      }
+      const rFields = revRes.doc.fields;
+      const rRole = getStr(rFields, 'role');
+      const rStatus = getStr(rFields, 'status');
+      if (rStatus !== 'active' || !['staff', 'admin', 'super_admin'].includes(rRole)) {
+        res.status(400).json({ error: 'Selected reviewer must be an active staff or administrator account.' });
+        return;
+      }
+      reviewerName = getStr(rFields, 'displayName') || getStr(rFields, 'email') || reviewerUid;
+      reviewerEmail = getStr(rFields, 'email') || '';
+    }
 
-    const updateFields: Record<string, FirestoreValue> = {
-      accountLifecycleStatus: toStringValue('ACTIVE_REVIEW_PENDING', 40),
-      activatedAt: toStringValue(nowIso, 40),
-      workplaceAccessGrantedAt: toStringValue(nowIso, 40),
-      emailVerified: toBoolValue(true),
-      emailVerifiedAt: toStringValue(getStr(u, 'emailVerifiedAt') || nowIso, 40),
-      onboardingComplete: toBoolValue(true),
-      postActivationReviewStatus: toStringValue(getStr(u, 'postActivationReviewStatus') || 'pending', 40),
-      policyAcceptancesVerifiedAt: toStringValue(nowIso, 40),
-      registrationHistory: encodeHistoryList(u.registrationHistory, {
-        id: `auto_${Date.now().toString(36)}`,
-        stage: 'active_review_pending',
-        title: isRecovery ? 'Account recovered and automatically activated' : 'Account automatically activated',
-        detail: 'All five essential activation checks passed. Basic workplace access granted pending post-activation review.',
-        actorEmail: caller.email,
+    const previousReviewerUid = getStr(cFields, 'assignedReviewerUid') || 'unassigned';
+    const isReassignment = Boolean(reviewerUid && previousReviewerUid !== 'unassigned' && previousReviewerUid !== reviewerUid);
+    const currentManual = normalizeManualStatusFields(cFields);
+    const shouldMoveUnderReview =
+      Boolean(body.markUnderReview) &&
+      Boolean(reviewerUid) &&
+      currentManual === 'pending_activation';
+
+    const actorLabel = normalizeActorLabel(caller.email, caller.uid);
+    const userFields: Record<string, FirestoreValue> = {
+      assignedReviewerUid: toStringValue(reviewerUid, 128),
+      assignedReviewerName: toStringValue(reviewerName, 120),
+      assignedReviewerEmail: toStringValue(reviewerEmail, 160),
+      assignedAt: toStringValue(reviewerUid ? nowIso : '', 40),
+      assignedBy: toStringValue(reviewerUid ? actorLabel : '', 160),
+      registrationHistory: encodeHistoryList(cFields.registrationHistory, {
+        id: `asg_${Date.now().toString(36)}`,
+        stage: shouldMoveUnderReview ? 'pending_admin_review' : currentManual,
+        title: reviewerUid
+          ? isReassignment
+            ? `Reviewer reassigned: ${reviewerName}`
+            : `Reviewer assigned: ${reviewerName}`
+          : 'Reviewer unassigned',
+        detail: reviewerUid
+          ? `${isReassignment ? 'Reassigned from ' + previousReviewerUid + ' to' : 'Assigned to'} ${reviewerName} (${reviewerEmail}) by Super Admin ${actorLabel}.`
+          : `Unassigned by Super Admin ${actorLabel}.`,
+        actorEmail: actorLabel,
         timestampIso: nowIso,
       }),
     };
-    if (isRecovery) {
-      updateFields.recoveryMigratedAt = toStringValue(nowIso, 40);
+    if (shouldMoveUnderReview) {
+      userFields.accountLifecycleStatus = toStringValue('under_review', 40);
     }
 
-    const commitRes = await commitFirestoreUserUpdate({
-      clientUid: caller.uid,
+    const auditId = `aud_asg_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const commitRes = await commitAtomicManualActivationBatch({
       idToken: caller.idToken,
-      fields: updateFields,
+      clientUid,
+      userFields,
+      audit: {
+        id: auditId,
+        actorUid: caller.uid,
+        actorEmail: actorLabel,
+        action: reviewerUid
+          ? isReassignment
+            ? 'REASSIGN_CLIENT_REVIEWER'
+            : 'ASSIGN_CLIENT_REVIEWER'
+          : 'UNASSIGN_CLIENT_REVIEWER',
+        targetId: clientUid,
+        summary: reviewerUid
+          ? `${isReassignment ? 'Reassigned' : 'Assigned'} ${reviewerName} to review ${getStr(cFields, 'displayName') || clientUid}.`
+          : `Removed assigned reviewer from ${getStr(cFields, 'displayName') || clientUid}.`,
+        previousValue: previousReviewerUid,
+        newValue: reviewerUid || 'unassigned',
+        reason: customReason || (reviewerUid ? (isReassignment ? 'Reviewer reassignment' : 'Manual review delegation') : 'Reviewer removed'),
+      },
+      notification: reviewerUid
+        ? {
+            id: `ntf_asg_${reviewerUid}_${Date.now().toString(36)}`.slice(0, 128),
+            userId: reviewerUid,
+            targetRole: 'staff',
+            title: 'New Client Assigned for Activation Review',
+            message: `You have been assigned to review ${getStr(cFields, 'displayName') || 'a client'} (${getStr(cFields, 'email')}).`,
+            category: 'system',
+            createdBy: actorLabel,
+          }
+        : undefined,
     });
 
     if (!commitRes.ok) {
       res.status(commitRes.status === 403 ? 403 : 502).json({
-        activated: false,
-        alreadyActive: false,
-        committedOnServer: false,
-        commitStatus: commitRes.status,
-        lifecycleStatus: evalRes.lifecycleStatus,
-        failedChecks: evalRes.failedChecks,
-        error: `Activation could not be committed by the server (HTTP ${commitRes.status}). Please ensure your Terms and Privacy acceptance records are saved and try again.`,
+        error:
+          commitRes.status === 403
+            ? `Permission denied writing atomic assignment batch (${commitRes.targets.join(', ')}). Confirm updated Firestore rules are deployed.`
+            : commitRes.error || `Failed to assign reviewer (HTTP ${commitRes.status}).`,
+        detail: commitRes.error || undefined,
+        step: 'commit_batch',
+        targets: commitRes.targets,
       });
       return;
     }
 
     res.json({
-      activated: true,
-      alreadyActive: false,
-      committedOnServer: true,
-      commitStatus: commitRes.status,
-      clientUid: caller.uid,
-      lifecycleStatus: 'ACTIVE_REVIEW_PENDING',
-      activatedAtIso: nowIso,
-      receipt,
-      isRecovery,
-      essentialChecks: evalRes.essentialChecks,
-      postActivationChecks: evalRes.postActivationChecks,
+      ok: true,
+      clientUid,
+      previousReviewerUid,
+      assignedReviewerUid: reviewerUid,
+      assignedReviewerName: reviewerName,
+      assignedReviewerEmail: reviewerEmail,
+      accountLifecycleStatus: shouldMoveUnderReview ? 'under_review' : currentManual,
+    });
+  });
+
+  // 2B. Centralized manual review & activation actions (Super Admin, Admin, or Assigned Staff)
+  app.post('/api/activation/review-action', async (req: Request, res: Response) => {
+    const caller = await verifyFirebaseBearerToken(req);
+    if (!caller || !caller.emailVerified) {
+      res.status(401).json({ error: 'Verified account session required.' });
+      return;
+    }
+    const rbac = await verifyCallerIsAdmin(caller);
+    if (rbac.role === 'client') {
+      res.status(403).json({ error: 'Only authorized administrators or assigned staff can review client accounts.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      clientUid?: string;
+      action?:
+        | 'mark_under_review'
+        | 'add_note'
+        | 'request_info'
+        | 'activate'
+        | 'reject'
+        | 'suspend'
+        | 'reactivate'
+        | 'override_decision';
+      note?: string;
+      internalNotes?: string;
+      reason?: string;
+      requestedItems?: string[];
+      overrideTargetStatus?: 'pending_activation' | 'under_review' | 'information_required' | 'active' | 'rejected';
+    };
+
+    const clientUid = String(body.clientUid || '').trim();
+    const action = body.action;
+    if (!SAFE_ID_RE.test(clientUid) || !action) {
+      res.status(400).json({ error: 'Valid clientUid and action are required.' });
+      return;
+    }
+
+    const userRes = await fetchFirestoreDoc(`users/${encodeURIComponent(clientUid)}`, caller.idToken);
+    if (!userRes.ok || !userRes.doc?.fields) {
+      res.status(userRes.ok ? 404 : userRes.status).json({ error: `Unable to load client users/${clientUid}.` });
+      return;
+    }
+    const u = userRes.doc.fields;
+    if (getStr(u, 'role') !== 'client') {
+      res.status(400).json({ error: 'Manual activation actions only apply to client accounts.' });
+      return;
+    }
+
+    const currentManual = normalizeManualStatusFields(u);
+    const assignedUid = getStr(u, 'assignedReviewerUid');
+    const canActivateAny = rbac.isAdmin || rbac.permissions.includes('activate_any_client');
+    const isAssignedStaff = assignedUid === caller.uid;
+
+    // Staff cannot act on unassigned clients unless Super Admin granted activate_any_client
+    if (!rbac.isSuperAdmin && rbac.role === 'staff' && !isAssignedStaff && !canActivateAny) {
+      res.status(403).json({ error: 'You can only review, activate, or reject clients assigned to you.' });
+      return;
+    }
+
+    // ONLY Super Admin can suspend, reactivate suspended accounts, or override final decisions
+    if (['suspend', 'reactivate', 'override_decision'].includes(action) && !rbac.isSuperAdmin) {
+      res.status(403).json({ error: 'Only a Super Admin can suspend, reactivate suspended accounts, or override decisions.' });
+      return;
+    }
+
+    // Non-Super-Admin cannot act on suspended accounts or override already-decided accounts
+    if (!rbac.isSuperAdmin && action !== 'add_note') {
+      if (currentManual === 'suspended') {
+        res.status(403).json({ error: 'Suspended accounts can only be managed by a Super Admin.' });
+        return;
+      }
+      if ((currentManual === 'active' || currentManual === 'rejected') && rbac.role === 'staff') {
+        res.status(403).json({ error: 'Only a Super Admin can override an already-activated or rejected decision.' });
+        return;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const note = String(body.note || '').trim().slice(0, 500);
+    const internalNotes = String(body.internalNotes || '').trim().slice(0, 1000);
+    const reason = String(body.reason || note || '').trim().slice(0, 400);
+    const clientName = getStr(u, 'displayName') || clientUid;
+    const refLabel = getStr(u, 'registrationReference') || clientUid;
+
+    const userFields: Record<string, FirestoreValue> = {};
+    let nextManual = currentManual;
+    let historyTitle = 'Manual review updated';
+    let historyDetail = note || reason || `Action: ${action}`;
+    let auditAction = `MANUAL_${action.toUpperCase()}`;
+    let notifTitle = '';
+    let notifMsg = '';
+    let notifCategory: 'system' | 'security' = 'system';
+    let onboardingTriggerId = '';
+
+    const actorLabel = normalizeActorLabel(caller.email, caller.uid);
+    switch (action) {
+      case 'mark_under_review':
+        nextManual = 'under_review';
+        userFields.accountLifecycleStatus = toStringValue('under_review', 40);
+        userFields.status = toStringValue('pending', 20);
+        historyTitle = 'Marked Under Review';
+        historyDetail = note || `Reviewer ${actorLabel} began manual evaluation.`;
+        if (note) userFields.reviewNotes = toStringValue(note, 500);
+        if (internalNotes) userFields.internalReviewNotes = toStringValue(internalNotes, 1000);
+        notifTitle = 'Registration Under Review';
+        notifMsg = `Your TASKPAY.COM registration (${refLabel}) is currently being reviewed by our team.`;
+        break;
+
+      case 'add_note':
+        if (!note && !internalNotes) {
+          res.status(400).json({ error: 'Provide a review note or internal note.' });
+          return;
+        }
+        if (note) userFields.reviewNotes = toStringValue(note, 500);
+        if (internalNotes) userFields.internalReviewNotes = toStringValue(internalNotes, 1000);
+        historyTitle = 'Review note recorded';
+        historyDetail = note || 'Internal review note updated.';
+        break;
+
+      case 'request_info': {
+        const items = Array.isArray(body.requestedItems)
+          ? body.requestedItems.map((x) => String(x).trim().slice(0, 80)).filter(Boolean).slice(0, 12)
+          : ['Additional verification details'];
+        if (note.length < 4) {
+          res.status(400).json({ error: 'Provide clear instructions explaining what information is needed.' });
+          return;
+        }
+        nextManual = 'information_required';
+        userFields.accountLifecycleStatus = toStringValue('information_required', 40);
+        userFields.status = toStringValue('pending', 20);
+        userFields.approvalStatus = toStringValue('changes_requested', 30);
+        userFields.reviewNotes = toStringValue(note, 500);
+        userFields.missingInfoRequest = {
+          mapValue: {
+            fields: {
+              requestedItems: { arrayValue: { values: items.map((s) => toStringValue(s, 80)) } },
+              message: toStringValue(note, 400),
+              requestedBy: toStringValue(actorLabel, 160),
+              requestedAt: toStringValue(nowIso, 40),
+            },
+          },
+        };
+        historyTitle = 'Additional Information Requested';
+        historyDetail = `Requested: ${items.join(', ')}. ${note}`;
+        notifTitle = 'Action Required: Additional Information Needed';
+        notifMsg = `Our review team requested additional information for ${refLabel}: ${note.slice(0, 300)}`;
+        break;
+      }
+
+      case 'activate': {
+        // Idempotent guard: repeated clicks on an already-approved active client return success
+        // without creating duplicate audit logs, notifications, or onboarding triggers.
+        if (currentManual === 'active' && getStr(u, 'approvalStatus').toLowerCase() === 'approved') {
+          res.json({
+            ok: true,
+            idempotent: true,
+            alreadyActive: true,
+            clientUid,
+            previousStatus: currentManual,
+            accountLifecycleStatus: 'active',
+            action,
+            actorEmail: getStr(u, 'activatedByEmail') || getStr(u, 'approvedBy') || actorLabel,
+            timestampIso: getStr(u, 'activatedAt') || nowIso,
+            onboardingTriggerId: getStr(u, 'onboardingTriggerId') || undefined,
+          });
+          return;
+        }
+        onboardingTriggerId = `ob_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+        nextManual = 'active';
+        userFields.accountLifecycleStatus = toStringValue('active', 40);
+        userFields.status = toStringValue('active', 20);
+        userFields.approvalStatus = toStringValue('approved', 30);
+        userFields.activatedAt = toStringValue(nowIso, 40);
+        userFields.activatedByUid = toStringValue(caller.uid, 128);
+        userFields.activatedByEmail = toStringValue(actorLabel, 160);
+        userFields.approvedAt = toStringValue(nowIso, 40);
+        userFields.approvedBy = toStringValue(actorLabel, 160);
+        userFields.workplaceAccessGrantedAt = toStringValue(getStr(u, 'workplaceAccessGrantedAt') || nowIso, 40);
+        userFields.onboardingTriggerId = toStringValue(onboardingTriggerId, 80);
+        userFields.onboardingTriggeredAt = toStringValue(nowIso, 40);
+        userFields.welcomePopupSeen = toBoolValue(false);
+        userFields.statusReason = toStringValue(note || 'Manually activated after review', 400);
+        if (note) userFields.reviewNotes = toStringValue(note, 500);
+        if (internalNotes) userFields.internalReviewNotes = toStringValue(internalNotes, 1000);
+        userFields.missingInfoRequest = { nullValue: null };
+        historyTitle = 'Account Approved & Activated';
+        historyDetail = `Approved and activated by ${actorLabel}${note ? `. Note: ${note}` : '.'}`;
+        auditAction = 'ACTIVATE_CLIENT_ACCOUNT';
+        notifTitle = 'Welcome to TASKPAY.COM — Account Approved!';
+        notifMsg = `Congratulations! Your client registration (${refLabel}) has been reviewed, approved, and activated. Sign in to explore your workplace.`;
+        break;
+      }
+
+      case 'reject':
+        if (reason.length < 4) {
+          res.status(400).json({ error: 'Provide a clear rejection reason (at least 4 characters).' });
+          return;
+        }
+        nextManual = 'rejected';
+        userFields.accountLifecycleStatus = toStringValue('rejected', 40);
+        userFields.status = toStringValue('pending', 20);
+        userFields.approvalStatus = toStringValue('rejected', 30);
+        userFields.rejectedAt = toStringValue(nowIso, 40);
+        userFields.rejectedBy = toStringValue(actorLabel, 160);
+        userFields.rejectionReason = toStringValue(reason, 400);
+        userFields.statusReason = toStringValue(reason, 400);
+        userFields.reviewNotes = toStringValue(note || reason, 500);
+        if (internalNotes) userFields.internalReviewNotes = toStringValue(internalNotes, 1000);
+        historyTitle = 'Registration Rejected';
+        historyDetail = `Rejected by ${actorLabel}. Reason: ${reason}`;
+        auditAction = 'REJECT_CLIENT_ACCOUNT';
+        notifTitle = 'Registration Not Approved';
+        notifMsg = `Your TASKPAY.COM registration (${refLabel}) was not approved. Reason: ${reason.slice(0, 300)}. Contact support if you need assistance.`;
+        notifCategory = 'security';
+        break;
+
+      case 'suspend':
+        if (reason.length < 4) {
+          res.status(400).json({ error: 'Provide a clear suspension reason (at least 4 characters).' });
+          return;
+        }
+        nextManual = 'suspended';
+        userFields.accountLifecycleStatus = toStringValue('suspended', 40);
+        userFields.status = toStringValue('suspended', 20);
+        userFields.suspendedAt = toStringValue(nowIso, 40);
+        userFields.suspendedBy = toStringValue(actorLabel, 160);
+        userFields.suspensionReason = toStringValue(reason, 400);
+        userFields.statusReason = toStringValue(reason, 400);
+        historyTitle = 'Account Suspended (Super Admin)';
+        historyDetail = `Suspended by Super Admin ${actorLabel}. Reason: ${reason}`;
+        auditAction = 'SUSPEND_CLIENT_ACCOUNT';
+        notifTitle = 'Account Suspended';
+        notifMsg = `Your TASKPAY.COM account (${refLabel}) has been suspended by administration. Reason: ${reason.slice(0, 300)}.`;
+        notifCategory = 'security';
+        break;
+
+      case 'reactivate':
+        onboardingTriggerId = `ob_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+        nextManual = 'active';
+        userFields.accountLifecycleStatus = toStringValue('active', 40);
+        userFields.status = toStringValue('active', 20);
+        userFields.approvalStatus = toStringValue('approved', 30);
+        userFields.activatedAt = toStringValue(nowIso, 40);
+        userFields.activatedByUid = toStringValue(caller.uid, 128);
+        userFields.activatedByEmail = toStringValue(actorLabel, 160);
+        userFields.onboardingTriggerId = toStringValue(onboardingTriggerId, 80);
+        userFields.onboardingTriggeredAt = toStringValue(nowIso, 40);
+        userFields.welcomePopupSeen = toBoolValue(false);
+        userFields.suspensionReason = toStringValue('', 400);
+        userFields.statusReason = toStringValue(note || 'Reactivated by Super Admin', 400);
+        historyTitle = 'Account Reactivated (Super Admin)';
+        historyDetail = `Reactivated from suspension by Super Admin ${actorLabel}. ${note}`;
+        auditAction = 'REACTIVATE_CLIENT_ACCOUNT';
+        notifTitle = 'Account Reactivated';
+        notifMsg = `Your TASKPAY.COM account (${refLabel}) has been reactivated. You can now access your Client Workplace.`;
+        break;
+
+      case 'override_decision': {
+        const target = body.overrideTargetStatus;
+        if (!target || !['pending_activation', 'under_review', 'information_required', 'active', 'rejected'].includes(target)) {
+          res.status(400).json({ error: 'Valid overrideTargetStatus is required.' });
+          return;
+        }
+        if (reason.length < 4) {
+          res.status(400).json({ error: 'Provide a clear override reason (at least 4 characters).' });
+          return;
+        }
+        nextManual = target;
+        userFields.accountLifecycleStatus = toStringValue(target, 40);
+        userFields.status = toStringValue(target === 'active' ? 'active' : 'pending', 20);
+        userFields.approvalStatus = toStringValue(
+          target === 'active'
+            ? 'approved'
+            : target === 'rejected'
+              ? 'rejected'
+              : target === 'information_required'
+                ? 'changes_requested'
+                : 'pending',
+          30,
+        );
+        userFields.statusReason = toStringValue(reason, 400);
+        if (target === 'active') {
+          onboardingTriggerId = `ob_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+          userFields.activatedAt = toStringValue(nowIso, 40);
+          userFields.activatedByUid = toStringValue(caller.uid, 128);
+          userFields.activatedByEmail = toStringValue(actorLabel, 160);
+          userFields.approvedAt = toStringValue(nowIso, 40);
+          userFields.approvedBy = toStringValue(actorLabel, 160);
+          userFields.workplaceAccessGrantedAt = toStringValue(getStr(u, 'workplaceAccessGrantedAt') || nowIso, 40);
+          userFields.onboardingTriggerId = toStringValue(onboardingTriggerId, 80);
+          userFields.onboardingTriggeredAt = toStringValue(nowIso, 40);
+          userFields.welcomePopupSeen = toBoolValue(false);
+        }
+        historyTitle = `Decision Overridden → ${target}`;
+        historyDetail = `Overridden by Super Admin ${actorLabel}. Reason: ${reason}`;
+        auditAction = 'OVERRIDE_ACTIVATION_DECISION';
+        notifTitle = target === 'active' ? 'Account Activated' : 'Account Status Updated';
+        notifMsg = `Your TASKPAY.COM account status (${refLabel}) was updated to ${target.replace(/_/g, ' ')}.`;
+        break;
+      }
+
+      default:
+        res.status(400).json({ error: `Unsupported action: ${String(action)}` });
+        return;
+    }
+
+    userFields.registrationHistory = encodeHistoryList(u.registrationHistory, {
+      id: `mact_${Date.now().toString(36)}`,
+      stage: nextManual,
+      title: historyTitle,
+      detail: historyDetail,
+      actorEmail: actorLabel,
+      timestampIso: nowIso,
+    });
+
+    // Deterministic cycle-scoped IDs for `activate` guarantee concurrent double-clicks cannot
+    // produce duplicate auditLogs or notifications when committed with exists=false preconditions.
+    const activationCycleKey =
+      action === 'activate'
+        ? sha256Hex(
+            [
+              clientUid,
+              getStr(u, 'registrationSubmittedAt'),
+              getStr(u, 'rejectedAt'),
+              getStr(u, 'suspendedAt'),
+              currentManual,
+            ].join('|'),
+          ).slice(0, 12)
+        : '';
+
+    const auditId =
+      action === 'activate'
+        ? `aud_act_${safeIdSegment(clientUid).slice(0, 48)}_${activationCycleKey}`.slice(0, 128)
+        : `aud_act_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const notifId =
+      action === 'activate'
+        ? `ntf_act_${safeIdSegment(clientUid).slice(0, 48)}_${activationCycleKey}`.slice(0, 128)
+        : `ntf_act_${clientUid}_${Date.now().toString(36)}`.slice(0, 128);
+
+    const commitRes = await commitAtomicManualActivationBatch({
+      idToken: caller.idToken,
+      clientUid,
+      userFields,
+      audit: {
+        id: auditId,
+        actorUid: caller.uid,
+        actorEmail: actorLabel,
+        action: auditAction,
+        targetId: clientUid,
+        summary: `${historyTitle} for ${clientName} (${refLabel}).`,
+        previousValue: currentManual,
+        newValue: nextManual,
+        reason: reason || note || historyTitle,
+      },
+      notification: notifTitle
+        ? {
+            id: notifId,
+            userId: clientUid,
+            targetRole: 'user',
+            title: notifTitle,
+            message: notifMsg,
+            category: notifCategory,
+            createdBy: actorLabel,
+          }
+        : undefined,
+    });
+
+    if (!commitRes.ok) {
+      // Handle race condition where a concurrent click already committed the same activation cycle.
+      if (
+        action === 'activate' &&
+        (commitRes.status === 409 || /ALREADY_EXISTS/i.test(commitRes.error || ''))
+      ) {
+        const recheck = await fetchFirestoreDoc(`users/${encodeURIComponent(clientUid)}`, caller.idToken).catch(() => null);
+        if (recheck?.ok && recheck.doc?.fields && normalizeManualStatusFields(recheck.doc.fields) === 'active') {
+          res.json({
+            ok: true,
+            idempotent: true,
+            alreadyActive: true,
+            clientUid,
+            previousStatus: 'active',
+            accountLifecycleStatus: 'active',
+            action,
+            actorEmail: getStr(recheck.doc.fields, 'activatedByEmail') || actorLabel,
+            timestampIso: getStr(recheck.doc.fields, 'activatedAt') || nowIso,
+            auditId,
+            onboardingTriggerId: getStr(recheck.doc.fields, 'onboardingTriggerId') || undefined,
+          });
+          return;
+        }
+      }
+      res.status(commitRes.status === 403 ? 403 : 502).json({
+        error:
+          commitRes.status === 403
+            ? `Permission denied committing activation action (${commitRes.targets.join(', ')}). Confirm updated Firestore rules are deployed and your admin role document is active.`
+            : commitRes.error || `Failed to commit activation action (HTTP ${commitRes.status}).`,
+        detail: commitRes.error || undefined,
+        step: 'commit_batch',
+        targets: commitRes.targets,
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      clientUid,
+      previousStatus: currentManual,
+      accountLifecycleStatus: nextManual,
+      action,
+      actorEmail: actorLabel,
+      timestampIso: nowIso,
+      auditId,
+      notificationId: notifTitle ? notifId : undefined,
+      ...(onboardingTriggerId ? { onboardingTriggerId } : {}),
+    });
+  });
+
+  // 2C. Safe non-destructive legacy status migration (Super Admin ONLY)
+  app.post('/api/activation/migrate-statuses', async (req: Request, res: Response) => {
+    const caller = await verifyFirebaseBearerToken(req);
+    if (!caller || !caller.emailVerified) {
+      res.status(401).json({ error: 'Verified Super Admin session required.' });
+      return;
+    }
+    const rbac = await verifyCallerIsAdmin(caller);
+    if (!rbac.isSuperAdmin) {
+      res.status(403).json({ error: 'Only a Super Admin can run status migration.' });
+      return;
+    }
+
+    const baseUrl = getFirestoreBaseUrl();
+    const listResp = await fetch(`${baseUrl}/users?pageSize=300`, {
+      headers: { Authorization: `Bearer ${caller.idToken}` },
+    });
+    if (!listResp.ok) {
+      res.status(listResp.status).json({ error: `Unable to scan users collection (HTTP ${listResp.status}).` });
+      return;
+    }
+    const payload = (await listResp.json()) as { documents?: FirestoreDoc[] };
+    const docs = payload.documents || [];
+    const canonicalSet = new Set(['pending_activation', 'under_review', 'information_required', 'active', 'rejected', 'suspended']);
+
+    let preservedActive = 0;
+    let movedToPending = 0;
+    let alreadyCanonical = 0;
+    let failed = 0;
+    const nowIso = new Date().toISOString();
+
+    for (const d of docs) {
+      const f = d.fields;
+      if (!f) continue;
+      if (getStr(f, 'role') !== 'client') continue;
+      const uid = getStr(f, 'uid') || (d.name || '').split('/').pop() || '';
+      if (!uid) continue;
+
+      const stored = getStr(f, 'accountLifecycleStatus');
+      const normalized = normalizeManualStatusFields(f);
+
+      if (canonicalSet.has(stored) && stored === normalized) {
+        alreadyCanonical += 1;
+        continue;
+      }
+
+      const updateFields: Record<string, FirestoreValue> = {
+        accountLifecycleStatus: toStringValue(normalized, 40),
+        recoveryMigratedAt: toStringValue(nowIso, 40),
+        status: toStringValue(
+          normalized === 'suspended' ? 'suspended' : normalized === 'active' ? 'active' : 'pending',
+          20,
+        ),
+      };
+      const commitRes = await commitFirestoreUserUpdate({
+        clientUid: uid,
+        idToken: caller.idToken,
+        fields: updateFields,
+      });
+      if (!commitRes.ok) {
+        failed += 1;
+        continue;
+      }
+      if (normalized === 'active') preservedActive += 1;
+      else if (normalized === 'pending_activation') movedToPending += 1;
+    }
+
+    res.json({
+      ok: true,
+      scanned: docs.length,
+      alreadyCanonical,
+      preservedActive,
+      movedToPending,
+      failed,
+      migratedAtIso: nowIso,
     });
   });
 
@@ -995,6 +1706,11 @@ export function registerActivationRoutes(app: Express): void {
       return;
     }
 
+    if ((action === 'suspend' || action === 'reinstate' || action === 'recover_legacy') && !rbac.isSuperAdmin) {
+      res.status(403).json({ error: 'Only a Super Admin can suspend, reinstate, or recover legacy client accounts.' });
+      return;
+    }
+
     const userRes = await fetchFirestoreDoc(`users/${encodeURIComponent(clientUid)}`, caller.idToken);
     if (!userRes.ok || !userRes.doc?.fields) {
       res.status(userRes.ok ? 404 : userRes.status).json({ error: `Unable to load users/${clientUid}.` });
@@ -1003,6 +1719,10 @@ export function registerActivationRoutes(app: Express): void {
     const u = userRes.doc.fields;
     if (getStr(u, 'role') === 'super_admin' && !rbac.isSuperAdmin) {
       res.status(403).json({ error: 'Only a Super Admin may modify a Super Admin account.' });
+      return;
+    }
+    if (!rbac.isSuperAdmin && getStr(u, 'role') !== 'client') {
+      res.status(403).json({ error: 'Administrators may only update client post-activation review records.' });
       return;
     }
 
@@ -1190,16 +1910,34 @@ export function registerActivationRoutes(app: Express): void {
       timestampIso: nowIso,
     });
 
-    const commitRes = await commitFirestoreUserUpdate({
-      clientUid,
+    const previousLifecycle = getStr(u, 'accountLifecycleStatus') || 'ACTIVE_REVIEW_PENDING';
+    const actorLabel = normalizeActorLabel(caller.email, caller.uid);
+    const auditId = `aud_ptr_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const commitRes = await commitAtomicManualActivationBatch({
       idToken: caller.idToken,
-      fields: updates,
+      clientUid,
+      userFields: updates,
+      audit: {
+        id: auditId,
+        actorUid: caller.uid,
+        actorEmail: actorLabel,
+        action: `POST_ACTIVATION_${action.toUpperCase()}`,
+        targetId: clientUid,
+        summary: `${historyTitle} for ${getStr(u, 'displayName') || clientUid}.`,
+        previousValue: previousLifecycle,
+        newValue: nextLifecycle,
+        reason: note || historyTitle,
+      },
     });
 
     if (!commitRes.ok) {
       res.status(commitRes.status === 403 ? 403 : 502).json({
-        error: `Failed to apply authorised status transition (HTTP ${commitRes.status}).`,
+        error:
+          commitRes.status === 403
+            ? `Permission denied applying post-activation review update (${commitRes.targets.join(', ')}).`
+            : `Failed to apply authorised status transition (HTTP ${commitRes.status}).`,
         detail: commitRes.error,
+        targets: commitRes.targets,
       });
       return;
     }
@@ -1209,8 +1947,9 @@ export function registerActivationRoutes(app: Express): void {
       clientUid,
       action,
       lifecycleStatus: nextLifecycle,
-      updatedBy: caller.email,
+      updatedBy: actorLabel,
       updatedAtIso: nowIso,
+      auditId,
     });
   });
 
@@ -1434,25 +2173,18 @@ export function registerActivationRoutes(app: Express): void {
       return;
     }
 
-    const evalRes = await evaluateServerActivationState({
-      clientUid: caller.uid,
-      idToken: caller.idToken,
-      isCallerSelf: true,
-      callerEmailVerified: caller.emailVerified,
-    });
-
-    const admitted =
-      evalRes.ok &&
-      (isActiveLifecycleStatus(evalRes.lifecycleStatus) ||
-        (evalRes.lifecycleStatus === 'ACTIVATION_READY' && evalRes.eligibleForAutoActivation));
+    const manualUserRes = await fetchFirestoreDoc(`users/${encodeURIComponent(caller.uid)}`, caller.idToken);
+    const manualStatus = manualUserRes.ok && manualUserRes.doc?.fields
+      ? normalizeManualStatusFields(manualUserRes.doc.fields)
+      : 'pending_activation';
+    const admitted = manualStatus === 'active';
 
     if (!admitted) {
       res.status(200).json({
         valid: false,
         reason: 'account_not_active',
-        lifecycleStatus: evalRes.lifecycleStatus,
-        failedChecks: evalRes.failedChecks,
-        error: 'Your account is not yet active. Complete the essential requirement shown below to enter your workplace.',
+        lifecycleStatus: manualStatus,
+        error: 'Your account is awaiting administrator or assigned staff activation.',
       });
       return;
     }
@@ -1461,7 +2193,7 @@ export function registerActivationRoutes(app: Express): void {
       valid: true,
       adminSupportView: false,
       targetPath: '/client',
-      lifecycleStatus: evalRes.lifecycleStatus,
+      lifecycleStatus: manualStatus,
       openCount,
     });
   });

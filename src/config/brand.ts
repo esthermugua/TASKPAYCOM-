@@ -63,13 +63,15 @@ export const STAFF_PERMISSIONS: PermissionDef[] = [
   { id: 'manage_tasks', label: 'Video Campaigns', description: 'Create, pause, or update sponsored video tasks' },
   { id: 'manage_finance', label: 'Finance & Payouts', description: 'Review withdrawals and verify Paystack references' },
   { id: 'view_reports', label: 'Reports & Audit', description: 'Export CSV snapshots and inspect audit trail' },
-  { id: 'manage_clients', label: 'Client Directory', description: 'Search clients, change tiers, or suspend accounts' },
+  { id: 'manage_clients', label: 'Client Directory', description: 'Search clients, change tiers, or manage client records' },
+  { id: 'review_assigned_clients', label: 'Assigned Client Activations', description: 'Review, request info, activate, or reject assigned client registrations' },
+  { id: 'activate_any_client', label: 'Activate Any Pending Client', description: 'Override assignment restriction to review or activate any unassigned pending client (Super Admin granted)' },
 ];
 
 export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, string[]> = {
   super_admin: STAFF_PERMISSIONS.map((p) => p.id),
-  admin: ['manage_support', 'moderate_reviews', 'manage_tasks', 'manage_finance', 'view_reports', 'manage_clients'],
-  staff: ['manage_support', 'moderate_reviews'],
+  admin: ['manage_support', 'moderate_reviews', 'manage_tasks', 'manage_finance', 'view_reports', 'manage_clients', 'review_assigned_clients', 'activate_any_client'],
+  staff: ['manage_support', 'moderate_reviews', 'review_assigned_clients'],
   client: [],
 };
 

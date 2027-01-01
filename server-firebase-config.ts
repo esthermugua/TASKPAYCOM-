@@ -191,15 +191,32 @@ export async function verifyCallerIsAdmin(caller: VerifiedFirebaseCaller): Promi
   isAdmin: boolean;
   isSuperAdmin: boolean;
   role: 'client' | 'staff' | 'admin' | 'super_admin';
+  permissions: string[];
+  status: string;
+  displayName: string;
 }> {
   if (!caller.emailVerified) {
-    return { isAdmin: false, isSuperAdmin: false, role: 'client' };
+    return { isAdmin: false, isSuperAdmin: false, role: 'client', permissions: [], status: 'unverified', displayName: '' };
   }
   if (caller.isEnvSuperAdmin || caller.customRole === 'super_admin') {
-    return { isAdmin: true, isSuperAdmin: true, role: 'super_admin' };
+    return {
+      isAdmin: true,
+      isSuperAdmin: true,
+      role: 'super_admin',
+      permissions: ['manage_support', 'moderate_reviews', 'manage_tasks', 'manage_finance', 'view_reports', 'manage_clients', 'review_assigned_clients', 'activate_any_client'],
+      status: 'active',
+      displayName: caller.email.split('@')[0] || 'Super Admin',
+    };
   }
   if (caller.customRole === 'admin') {
-    return { isAdmin: true, isSuperAdmin: false, role: 'admin' };
+    return {
+      isAdmin: true,
+      isSuperAdmin: false,
+      role: 'admin',
+      permissions: ['manage_support', 'moderate_reviews', 'manage_tasks', 'manage_finance', 'view_reports', 'manage_clients', 'review_assigned_clients', 'activate_any_client'],
+      status: 'active',
+      displayName: caller.email.split('@')[0] || 'Admin',
+    };
   }
 
   try {
@@ -210,37 +227,56 @@ export async function verifyCallerIsAdmin(caller: VerifiedFirebaseCaller): Promi
       fetch(`${baseUrl}/admins/${encodeURIComponent(caller.uid)}`, { headers }),
     ]);
 
-    if (adminRes.ok) {
-      const adminDoc = (await adminRes.json()) as {
-        fields?: { role?: { stringValue?: string } };
-      };
-      const adminRole = adminDoc.fields?.role?.stringValue || 'admin';
-      if (adminRole === 'super_admin') {
-        return { isAdmin: true, isSuperAdmin: true, role: 'super_admin' };
-      }
-      if (adminRole === 'admin') {
-        return { isAdmin: true, isSuperAdmin: false, role: 'admin' };
-      }
-    }
+    let displayName = caller.email.split('@')[0] || 'User';
+    let permissions: string[] = [];
+    let status = 'pending';
+    let userRole = 'client';
 
     if (userRes.ok) {
       const userDoc = (await userRes.json()) as {
         fields?: {
           role?: { stringValue?: string };
           status?: { stringValue?: string };
+          displayName?: { stringValue?: string };
+          permissions?: { arrayValue?: { values?: Array<{ stringValue?: string }> } };
         };
       };
-      const role = userDoc.fields?.role?.stringValue || 'client';
-      const status = userDoc.fields?.status?.stringValue || 'active';
-      if (status === 'active') {
-        if (role === 'super_admin') return { isAdmin: true, isSuperAdmin: true, role: 'super_admin' };
-        if (role === 'admin') return { isAdmin: true, isSuperAdmin: false, role: 'admin' };
-        if (role === 'staff') return { isAdmin: false, isSuperAdmin: false, role: 'staff' };
+      userRole = userDoc.fields?.role?.stringValue || 'client';
+      status = userDoc.fields?.status?.stringValue || 'pending';
+      displayName = userDoc.fields?.displayName?.stringValue || displayName;
+      permissions = (userDoc.fields?.permissions?.arrayValue?.values || [])
+        .map((v) => v.stringValue || '')
+        .filter(Boolean);
+    }
+
+    if (adminRes.ok) {
+      const adminDoc = (await adminRes.json()) as {
+        fields?: { role?: { stringValue?: string } };
+      };
+      const adminRole = adminDoc.fields?.role?.stringValue || 'admin';
+      if (adminRole === 'super_admin') {
+        return { isAdmin: true, isSuperAdmin: true, role: 'super_admin', permissions, status: 'active', displayName };
+      }
+      if (adminRole === 'admin') {
+        return { isAdmin: true, isSuperAdmin: false, role: 'admin', permissions, status: 'active', displayName };
       }
     }
+
+    if (status === 'active') {
+      if (userRole === 'super_admin') {
+        return { isAdmin: true, isSuperAdmin: true, role: 'super_admin', permissions, status, displayName };
+      }
+      if (userRole === 'admin') {
+        return { isAdmin: true, isSuperAdmin: false, role: 'admin', permissions, status, displayName };
+      }
+      if (userRole === 'staff') {
+        return { isAdmin: false, isSuperAdmin: false, role: 'staff', permissions, status, displayName };
+      }
+    }
+    return { isAdmin: false, isSuperAdmin: false, role: 'client', permissions: [], status, displayName };
   } catch {
     // Fail closed on lookup error
   }
 
-  return { isAdmin: false, isSuperAdmin: false, role: 'client' };
+  return { isAdmin: false, isSuperAdmin: false, role: 'client', permissions: [], status: 'unknown', displayName: '' };
 }

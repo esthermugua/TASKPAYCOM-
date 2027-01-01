@@ -68,7 +68,7 @@ import { AdminFinance } from './AdminFinance';
 import { AdminReports } from './AdminReports';
 import { NotificationsView } from '../shared/NotificationsView';
 import { GmailSupportView } from '../shared/GmailSupportView';
-import { PostActivationReviewAdmin } from './PostActivationReviewAdmin';
+import { ClientActivationManagement } from './ClientActivationManagement';
 
 type AdminDeskTab =
   | 'dashboard'
@@ -220,6 +220,10 @@ export function AdminWorkplace({
 
   const updateUserStatus = async (user: UserProfile, status: 'active' | 'suspended') => {
     if (!firebaseUser || user.role === 'super_admin') return;
+    if (!isSuperAdmin) {
+      onToast('error', 'Only a Super Admin can suspend or reactivate user accounts.');
+      return;
+    }
     try {
       const batch = writeBatch(db);
       batch.update(doc(db, 'users', user.uid), {
@@ -463,7 +467,7 @@ export function AdminWorkplace({
   }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, allowed: true },
     { id: 'clients', label: 'Client Management', icon: Users, allowed: canClients },
-    { id: 'post_activation_review', label: 'Post-Activation Review', icon: BadgeCheck, allowed: canClients },
+    { id: 'post_activation_review', label: 'Client Activation Management', icon: BadgeCheck, allowed: canClients },
     { id: 'registrations', label: 'Client Registrations', icon: ClipboardList, allowed: canClients },
     { id: 'verification', label: 'Account Verification', icon: BadgeCheck, allowed: canClients },
     { id: 'staff', label: 'Staff Management', icon: UserCog, allowed: true },
@@ -959,13 +963,17 @@ export function AdminWorkplace({
                             </td>
                             <td className="py-3 px-4"><StatusLabel status={u.status} /></td>
                             <td className="py-3 px-6 text-right">
-                              <button
-                                type="button"
-                                onClick={() => void updateUserStatus(u, u.status === 'active' ? 'suspended' : 'active')}
-                                className="text-xs font-medium text-[#CBD5E1] hover:text-rose-400 underline underline-offset-2 cursor-pointer"
-                              >
-                                {u.status === 'active' ? 'Suspend' : 'Reactivate'}
-                              </button>
+                              {isSuperAdmin ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void updateUserStatus(u, u.status === 'active' ? 'suspended' : 'active')}
+                                  className="text-xs font-medium text-[#CBD5E1] hover:text-rose-400 underline underline-offset-2 cursor-pointer"
+                                >
+                                  {u.status === 'active' ? 'Suspend' : 'Reactivate'}
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-[#64748B]">Super Admin only</span>
+                              )}
                             </td>
                           </tr>
                         ))}
@@ -1030,7 +1038,7 @@ export function AdminWorkplace({
           )}
 
           {tab === 'post_activation_review' && canClients && (
-            <PostActivationReviewAdmin onToast={onToast} />
+            <ClientActivationManagement onToast={onToast} />
           )}
 
           {tab === 'verification' && canClients && (

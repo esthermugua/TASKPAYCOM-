@@ -1,4 +1,13 @@
+export type ManualAccountStatus =
+  | 'pending_activation'
+  | 'under_review'
+  | 'information_required'
+  | 'active'
+  | 'rejected'
+  | 'suspended';
+
 export type CanonicalAccountLifecycleStatus =
+  | ManualAccountStatus
   | 'PENDING_EMAIL'
   | 'ACTIVATION_READY'
   | 'ACTIVE_REVIEW_PENDING'

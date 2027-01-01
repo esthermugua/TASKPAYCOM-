@@ -146,10 +146,9 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
     key: 'clients',
     title: 'Client Operations',
     items: [
+      { id: 'activation_management', label: 'Client Activation Management', icon: ShieldCheck, permission: 'manage_clients' },
       { id: 'clients', label: 'Client Management', icon: Users, permission: 'manage_clients' },
-      { id: 'post_activation_review', label: 'Post-Activation Review', icon: BadgeCheck, permission: 'manage_clients' },
-      { id: 'registration_management', label: 'Client Registration Management', icon: UserCheck, permission: 'manage_clients' },
-      { id: 'activation_management', label: 'Activation & Access Management', icon: ShieldCheck, permission: 'manage_clients' },
+      { id: 'registration_management', label: 'Client Registration Records', icon: UserCheck, permission: 'manage_clients' },
       { id: 'client_verification', label: 'Client Verification', icon: BadgeCheck, permission: 'manage_clients' },
       { id: 'reviews', label: 'Client Reviews', icon: Star, permission: 'moderate_reviews' },
       { id: 'complaints', label: 'Complaints', icon: ShieldAlert, permission: 'manage_support' },

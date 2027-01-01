@@ -514,11 +514,6 @@ export async function loadClientActivationBundle(clientUid: string): Promise<{
 }
 
 /**
- * Self-service automatic activation once the 5 essential checks succeed.
- * Calls POST /api/activation/auto-activate which validates all 5 checks against live Firestore
- * and Firebase Auth claims, and commits ACTIVE_REVIEW_PENDING (never ACTIVE_VERIFIED).
- */
-/**
  * Records persistent immutable Terms (TP-GEN-001) and Privacy (TP-GEN-002) acceptance
  * records via the verified backend endpoint POST /api/activation/record-policies.
  * Used both during registration and to safely complete missing acceptances on existing accounts.
@@ -572,79 +567,134 @@ export async function recordClientPoliciesViaBackend(params: {
   }
 }
 
-export async function autoActivateClientAccount(params: {
-  uid: string;
-  email: string;
-  profile: UserProfile;
+export type ManualReviewAction =
+  | 'mark_under_review'
+  | 'add_note'
+  | 'request_info'
+  | 'activate'
+  | 'reject'
+  | 'suspend'
+  | 'reactivate'
+  | 'override_decision';
+
+export async function assignClientReviewer(params: {
+  clientUid: string;
+  reviewerUid: string | null;
+  markUnderReview?: boolean;
 }): Promise<{
-  activated: boolean;
-  alreadyActive?: boolean;
-  lifecycleStatus?: string;
-  activatedAtIso?: string;
-  failedChecks?: string[];
+  ok: boolean;
+  assignedReviewerUid?: string;
+  assignedReviewerName?: string;
+  assignedReviewerEmail?: string;
+  accountLifecycleStatus?: string;
   error?: string;
 }> {
   try {
-    const res = await authedFetch('/api/activation/auto-activate', {
+    const res = await authedFetch('/api/activation/assign-reviewer', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      assignedReviewerUid?: string;
+      assignedReviewerName?: string;
+      assignedReviewerEmail?: string;
+      accountLifecycleStatus?: string;
+      error?: string;
+    };
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || `Failed to assign reviewer (HTTP ${res.status}).` };
+    }
+    return {
+      ok: true,
+      assignedReviewerUid: data.assignedReviewerUid,
+      assignedReviewerName: data.assignedReviewerName,
+      assignedReviewerEmail: data.assignedReviewerEmail,
+      accountLifecycleStatus: data.accountLifecycleStatus,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error assigning reviewer.' };
+  }
+}
+
+export async function performManualActivationAction(params: {
+  clientUid: string;
+  action: ManualReviewAction;
+  note?: string;
+  internalNotes?: string;
+  reason?: string;
+  requestedItems?: string[];
+  overrideTargetStatus?: 'pending_activation' | 'under_review' | 'information_required' | 'active' | 'rejected';
+}): Promise<{
+  ok: boolean;
+  idempotent?: boolean;
+  alreadyActive?: boolean;
+  previousStatus?: string;
+  accountLifecycleStatus?: string;
+  onboardingTriggerId?: string;
+  error?: string;
+}> {
+  try {
+    const res = await authedFetch('/api/activation/review-action', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      idempotent?: boolean;
+      alreadyActive?: boolean;
+      previousStatus?: string;
+      accountLifecycleStatus?: string;
+      onboardingTriggerId?: string;
+      error?: string;
+      detail?: string;
+    };
+    if (!res.ok || !data.ok) {
+      const msg = [data.error || `Action failed (HTTP ${res.status}).`, data.detail].filter(Boolean).join(' — ');
+      return { ok: false, error: msg };
+    }
+    return {
+      ok: true,
+      idempotent: data.idempotent,
+      alreadyActive: data.alreadyActive,
+      previousStatus: data.previousStatus,
+      accountLifecycleStatus: data.accountLifecycleStatus,
+      onboardingTriggerId: data.onboardingTriggerId,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error submitting activation action.' };
+  }
+}
+
+export async function migrateLegacyClientStatuses(): Promise<{
+  ok: boolean;
+  scanned?: number;
+  alreadyCanonical?: number;
+  preservedActive?: number;
+  movedToPending?: number;
+  failed?: number;
+  error?: string;
+}> {
+  try {
+    const res = await authedFetch('/api/activation/migrate-statuses', {
       method: 'POST',
       body: JSON.stringify({}),
     });
     const data = (await res.json().catch(() => ({}))) as {
-      activated?: boolean;
-      alreadyActive?: boolean;
-      committedOnServer?: boolean;
-      lifecycleStatus?: string;
-      activatedAtIso?: string;
-      failedChecks?: string[];
+      ok?: boolean;
+      scanned?: number;
+      alreadyCanonical?: number;
+      preservedActive?: number;
+      movedToPending?: number;
+      failed?: number;
       error?: string;
     };
-
-    // Never allow client-side self-activation fallback: only backend-verified commits succeed.
-    if (!res.ok || !data.activated || (!data.alreadyActive && !data.committedOnServer)) {
-      return {
-        activated: false,
-        lifecycleStatus: data.lifecycleStatus,
-        failedChecks: data.failedChecks || [],
-        error: data.error || 'Account is not yet eligible for automatic activation.',
-      };
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || `Migration failed (HTTP ${res.status}).` };
     }
-
-    const nowIso = data.activatedAtIso || new Date().toISOString();
-
-    // Create a welcome notification idempotently (non-blocking)
-    if (!data.alreadyActive) {
-      try {
-        const notifId = `ntf_welcome_${params.uid}`.slice(0, 160);
-        await setDoc(doc(db, 'notifications', notifId), {
-          id: notifId,
-          userId: params.uid,
-          targetRole: 'user',
-          title: 'Welcome to TASKPAY.COM!',
-          message:
-            'Your account is now active and ready to use. Routine post-activation review will occur in the background without interrupting basic workplace access.',
-          category: 'system',
-          read: false,
-          createdBy: 'system',
-          createdAt: serverTimestamp(),
-        });
-      } catch {
-        // Non-blocking welcome notification
-      }
-    }
-
-    purgeStaleRegistrationStorage(params.uid);
-
-    return {
-      activated: true,
-      alreadyActive: Boolean(data.alreadyActive),
-      lifecycleStatus: data.lifecycleStatus || 'ACTIVE_REVIEW_PENDING',
-      activatedAtIso: nowIso,
-    };
+    return { ...data, ok: true };
   } catch (err) {
-    return {
-      activated: false,
-      error: err instanceof Error ? err.message : 'Network error during automatic activation.',
-    };
+    return { ok: false, error: err instanceof Error ? err.message : 'Network error running status migration.' };
   }
 }
 
@@ -712,7 +762,7 @@ export async function performAdminPostActivationTransition(params: {
       params.action === 'suspend' ||
       params.action === 'reinstate'
     ) {
-      const notifId = `ntf_par_${params.client.uid}_${Date.now().toString(36)}`.slice(0, 160);
+      const notifId = `ntf_par_${params.client.uid}_${Date.now().toString(36)}`.slice(0, 128);
       const titles: Record<string, string> = {
         verify_review: 'Account Post-Activation Review Completed',
         request_info: 'Additional Profile Information Requested',
@@ -804,7 +854,7 @@ export async function activateClientViaBackend(params: {
     updatedAt: serverTimestamp(),
   });
 
-  const notifId = `ntf_act_${params.client.uid}_${Date.now().toString(36)}`.slice(0, 160);
+  const notifId = `ntf_act_${params.client.uid}_${Date.now().toString(36)}`.slice(0, 128);
   batch.set(doc(db, 'notifications', notifId), {
     id: notifId,
     userId: params.client.uid,
@@ -1025,7 +1075,7 @@ export async function triggerVerificationRecoveryNotice(params: {
   }
 
   const batch = writeBatch(db);
-  const notifId = `ntf_ver_${params.client.uid}_${Date.now().toString(36)}`.slice(0, 160);
+  const notifId = `ntf_ver_${params.client.uid}_${Date.now().toString(36)}`.slice(0, 128);
   batch.set(doc(db, 'notifications', notifId), {
     id: notifId,
     userId: params.client.uid,

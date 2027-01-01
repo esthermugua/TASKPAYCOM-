@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
-  CreditCard,
   Edit3,
   HelpCircle,
   Loader2,
@@ -13,32 +12,26 @@ import {
   RefreshCw,
   Send,
   ShieldCheck,
+  UserCheck,
   XCircle,
 } from 'lucide-react';
 import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { BRAND } from '../../config/brand';
-import { authedFetch } from '../../lib/apiAuth';
 import {
-  ACCOUNT_LIFECYCLE_LABELS,
   CORRECTABLE_FIELDS,
-  computeRegistrationState,
+  MANUAL_STATUS_BADGES,
+  MANUAL_STATUS_DESCRIPTIONS,
+  MANUAL_STATUS_LABELS,
   getRegistrationReference,
   getResendCooldownState,
+  normalizeManualAccountStatus,
   purgeStaleRegistrationStorage,
   recordEmailVerifiedTimestamp,
   recordResendAttempt,
   resubmitClientCorrections,
 } from '../../lib/registration';
-import { DEFAULT_MEMBERSHIP_SETTINGS } from '../../lib/membership';
-import {
-  autoActivateClientAccount,
-  recordClientPoliciesViaBackend,
-} from '../../lib/activationChecklist';
-import { loadUserAcceptances } from '../../lib/policyAcceptance';
-import { POLICY_DEFAULT_VERSION } from '../../data/policies/types';
 import type { UserProfile } from '../../types';
-import type { ClientMembershipRecord, MembershipSettings } from '../../types/membershipReferral';
 import { AmbientBackdrop } from '../AmbientBackdrop';
 import { BrandMark } from '../BrandMark';
 
@@ -65,7 +58,6 @@ function fmtDate(iso?: string): string {
 
 export function RegistrationStatusView({
   standalone = false,
-  onOpenActivation,
   onContactSupport,
   onEnterWorkplace,
   onToast,
@@ -81,10 +73,6 @@ export function RegistrationStatusView({
   } = useAuth();
 
   const [liveProfile, setLiveProfile] = useState<UserProfile | null>(ctxProfile);
-  const [membership, setMembership] = useState<ClientMembershipRecord | null>(null);
-  const [membershipSettings, setMembershipSettings] = useState<MembershipSettings>({
-    ...DEFAULT_MEMBERSHIP_SETTINGS,
-  });
   const [refreshing, setRefreshing] = useState(false);
   const [sendingEmail, setSendingEmail] = useState(false);
   const [cooldownLeft, setCooldownLeft] = useState(0);
@@ -92,14 +80,6 @@ export function RegistrationStatusView({
   const [error, setError] = useState<string | null>(null);
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [resubmitting, setResubmitting] = useState(false);
-  const [policyDocsState, setPolicyDocsState] = useState<{
-    checked: boolean;
-    termsRecorded: boolean;
-    privacyRecorded: boolean;
-  }>({ checked: false, termsRecorded: true, privacyRecorded: true });
-  const [acceptTerms, setAcceptTerms] = useState(false);
-  const [acceptPrivacy, setAcceptPrivacy] = useState(false);
-  const [savingPolicies, setSavingPolicies] = useState(false);
 
   const uid = firebaseUser?.uid || '';
 
@@ -116,54 +96,8 @@ export function RegistrationStatusView({
       },
       () => undefined,
     );
-    const unsubMem = onSnapshot(
-      doc(db, 'clientMemberships', uid),
-      (snap) => {
-        setMembership(snap.exists() ? (snap.data() as ClientMembershipRecord) : null);
-      },
-      () => undefined,
-    );
-    const unsubSettings = onSnapshot(
-      doc(db, 'membershipSettings', 'default'),
-      (snap) => {
-        if (snap.exists()) {
-          setMembershipSettings({
-            ...DEFAULT_MEMBERSHIP_SETTINGS,
-            ...(snap.data() as Partial<MembershipSettings>),
-          });
-        }
-      },
-      () => undefined,
-    );
-    return () => {
-      unsubUser();
-      unsubMem();
-      unsubSettings();
-    };
+    return () => unsubUser();
   }, [uid]);
-
-  useEffect(() => {
-    if (!uid || !firebaseUser?.emailVerified) {
-      setPolicyDocsState({ checked: false, termsRecorded: true, privacyRecorded: true });
-      return;
-    }
-    let cancelled = false;
-    void loadUserAcceptances(uid)
-      .then((records) => {
-        if (cancelled) return;
-        const termsRecorded = records.some((r) => r.policyId === 'TP-GEN-001' && r.status === 'accepted');
-        const privacyRecorded = records.some((r) => r.policyId === 'TP-GEN-002' && r.status === 'accepted');
-        setPolicyDocsState({ checked: true, termsRecorded, privacyRecorded });
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setPolicyDocsState({ checked: true, termsRecorded: true, privacyRecorded: true });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [uid, firebaseUser?.emailVerified]);
 
   useEffect(() => {
     if (!uid) return;
@@ -173,7 +107,6 @@ export function RegistrationStatusView({
     return () => window.clearInterval(timer);
   }, [uid]);
 
-  // Seed correction form values whenever a correction request is active
   useEffect(() => {
     if (!liveProfile?.correctionRequest || liveProfile.approvalStatus !== 'changes_requested') return;
     const next: Record<string, string> = {};
@@ -189,23 +122,18 @@ export function RegistrationStatusView({
     setFieldValues(next);
   }, [liveProfile?.correctionRequest, liveProfile?.approvalStatus, privateProfile]);
 
-  const computed = computeRegistrationState({
-    firebaseEmailVerified: Boolean(firebaseUser?.emailVerified),
-    profile: liveProfile,
-    membership,
-    membershipSettings,
-  });
-
-  const isActiveState =
-    computed.lifecycleStatus === 'ACTIVE_REVIEW_PENDING' ||
-    computed.lifecycleStatus === 'ACTIVE_VERIFIED';
+  const manualStatus = normalizeManualAccountStatus(liveProfile);
+  const isActive = manualStatus === 'active';
+  const refNumber = getRegistrationReference(liveProfile);
+  const historyList = [...(liveProfile?.registrationHistory || [])].reverse();
+  const hasReviewerAssigned = Boolean(liveProfile?.assignedReviewerUid);
 
   useEffect(() => {
-    if (standalone && uid && computed.workplaceGranted && isActiveState && onEnterWorkplace) {
+    if (standalone && uid && isActive && onEnterWorkplace) {
       purgeStaleRegistrationStorage(uid);
       onEnterWorkplace();
     }
-  }, [standalone, uid, computed.workplaceGranted, isActiveState, onEnterWorkplace]);
+  }, [standalone, uid, isActive, onEnterWorkplace]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
@@ -217,35 +145,7 @@ export function RegistrationStatusView({
       if (firebaseUser?.emailVerified && uid && !liveProfile?.emailVerifiedAt) {
         await recordEmailVerifiedTimestamp(uid);
       }
-      // Verify server-side eligibility using Firebase ID token
-      try {
-        const res = await authedFetch('/api/registration/access-check', {
-          method: 'POST',
-          body: JSON.stringify({
-            displayName: liveProfile?.displayName,
-            termsAccepted: Boolean(liveProfile?.termsAccepted),
-            privacyAccepted: Boolean(liveProfile?.privacyAccepted),
-            onboardingComplete: Boolean(liveProfile?.onboardingComplete),
-            approvalStatus: liveProfile?.approvalStatus,
-            accountStatus: liveProfile?.status,
-            accountLifecycleStatus: liveProfile?.accountLifecycleStatus,
-            postActivationReviewStatus: liveProfile?.postActivationReviewStatus,
-          }),
-        });
-        if (res.ok) {
-          const check = (await res.json()) as { allowed?: boolean; lifecycleStatus?: string };
-          setNotice(
-            check.allowed
-              ? `Status verified: your account is ${check.lifecycleStatus || computed.lifecycleStatus} and ready for the Client Workplace.`
-              : `Status synchronized with Firebase Authentication and Cloud Firestore (${check.lifecycleStatus || computed.lifecycleStatus}).`,
-          );
-          onToast?.('success', 'Status refreshed.');
-          return;
-        }
-      } catch {
-        // Offline or server check unavailable — fall back to Firestore sync message
-      }
-      setNotice('Status synchronized with Firebase Authentication and Cloud Firestore.');
+      setNotice(`Account status synchronized: ${MANUAL_STATUS_LABELS[manualStatus]}.`);
       onToast?.('success', 'Status refreshed.');
     } catch {
       setError('Unable to refresh status right now.');
@@ -273,7 +173,7 @@ export function RegistrationStatusView({
       if (ok) {
         recordResendAttempt(uid);
         setCooldownLeft(getResendCooldownState(uid).waitSeconds);
-        setNotice(`Verification link sent to ${firebaseUser?.email}. Check your inbox and spam folder.`);
+        setNotice(`Verification link sent to ${firebaseUser?.email}.`);
         onToast?.('success', 'Verification email sent.');
       } else {
         setError('Could not send verification email right now.');
@@ -296,11 +196,11 @@ export function RegistrationStatusView({
         fieldValues,
       });
       await refreshPrivateProfile();
-      const msg = 'Corrections resubmitted successfully. Your registration is back under administrator review.';
+      const msg = 'Updated information submitted. Your reviewer will continue reviewing your account.';
       setNotice(msg);
       onToast?.('success', msg);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to resubmit corrections.';
+      const msg = err instanceof Error ? err.message : 'Unable to resubmit information.';
       setError(msg);
       onToast?.('error', msg);
     } finally {
@@ -308,93 +208,92 @@ export function RegistrationStatusView({
     }
   };
 
-  const handleCompletePolicies = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!liveProfile || !uid || !acceptTerms || !acceptPrivacy) return;
-    setSavingPolicies(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const rec = await recordClientPoliciesViaBackend({
-        termsVersion: liveProfile.termsVersion || POLICY_DEFAULT_VERSION,
-        privacyVersion: liveProfile.privacyVersion || POLICY_DEFAULT_VERSION,
-        event: 'reacceptance',
-      });
-      if (!rec.recorded) {
-        const msg = rec.error || 'Unable to record your policy acceptance right now.';
-        setError(msg);
-        onToast?.('error', msg);
-        return;
-      }
-      setPolicyDocsState({ checked: true, termsRecorded: true, privacyRecorded: true });
-      await refreshAccount();
-      const act = await autoActivateClientAccount({
-        uid,
-        email: liveProfile.email || firebaseUser?.email || '',
-        profile: {
-          ...liveProfile,
-          termsAccepted: true,
-          privacyAccepted: true,
-          termsVersion: rec.termsVersion || POLICY_DEFAULT_VERSION,
-          privacyVersion: rec.privacyVersion || POLICY_DEFAULT_VERSION,
-        },
-      });
-      if (act.activated) {
-        const msg = 'Terms & Privacy Policy recorded. Your account is now active — welcome to TASKPAY.COM!';
-        setNotice(msg);
-        onToast?.('success', msg);
-        await refreshAccount();
-        onEnterWorkplace?.();
-      } else {
-        const msg = 'Policy acceptance recorded. Complete any remaining essential requirement shown below to activate.';
-        setNotice(msg);
-        onToast?.('success', msg);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to save policy acceptance.';
-      setError(msg);
-      onToast?.('error', msg);
-    } finally {
-      setSavingPolicies(false);
-    }
-  };
-
-  const needsPolicyCompletion =
-    Boolean(firebaseUser?.emailVerified) &&
-    liveProfile?.role === 'client' &&
-    liveProfile?.status !== 'suspended' &&
-    liveProfile?.status !== 'disabled' &&
-    liveProfile?.approvalStatus !== 'rejected' &&
-    !isActiveState &&
-    (
-      !liveProfile?.termsAccepted ||
-      !liveProfile?.privacyAccepted ||
-      (policyDocsState.checked && (!policyDocsState.termsRecorded || !policyDocsState.privacyRecorded))
-    );
-
-  const refNumber = getRegistrationReference(liveProfile);
-  const historyList = [...(liveProfile?.registrationHistory || [])].reverse();
+  const progressSteps = [
+    {
+      num: 1,
+      title: 'Registration Submitted',
+      state: liveProfile?.onboardingComplete ? 'done' : 'active',
+      detail: `Reference ${refNumber}${liveProfile?.registrationSubmittedAt ? ` · ${fmtDate(liveProfile.registrationSubmittedAt)}` : ''}`,
+    },
+    {
+      num: 2,
+      title: 'Email Confirmed',
+      state: firebaseUser?.emailVerified ? 'done' : 'active',
+      detail: firebaseUser?.emailVerified
+        ? 'Your email address is verified.'
+        : 'Open the verification link sent to your email address.',
+    },
+    {
+      num: 3,
+      title: 'Administrator / Assigned Staff Review',
+      state:
+        manualStatus === 'suspended' || manualStatus === 'rejected'
+          ? 'error'
+          : manualStatus === 'active'
+            ? 'done'
+            : manualStatus === 'under_review' || manualStatus === 'information_required' || hasReviewerAssigned
+              ? 'active'
+              : 'pending',
+      detail:
+        manualStatus === 'active'
+          ? 'Your registration was reviewed and approved.'
+          : manualStatus === 'information_required'
+            ? 'Additional information is required before your account can be activated.'
+            : manualStatus === 'under_review'
+              ? 'An authorized reviewer is actively evaluating your registration.'
+              : hasReviewerAssigned
+                ? 'A reviewer has been assigned and will review your registration shortly.'
+                : 'Awaiting assignment to an administrator or authorized staff reviewer.',
+    },
+    {
+      num: 4,
+      title: 'Account Activation & Workplace Access',
+      state:
+        manualStatus === 'active'
+          ? 'done'
+          : manualStatus === 'rejected' || manualStatus === 'suspended'
+            ? 'error'
+            : 'pending',
+      detail:
+        manualStatus === 'active'
+          ? 'Your account is active. You have full access to the client workplace.'
+          : manualStatus === 'rejected'
+            ? 'Your registration was not approved for activation.'
+            : manualStatus === 'suspended'
+              ? 'Account access is currently suspended.'
+              : 'You will be notified by email/notification as soon as your account is activated.',
+    },
+  ] as const;
 
   const body = (
     <div className="space-y-6">
-      {/* Header Card */}
-      <div className="glass-panel rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Status Header Card */}
+      <div className="glass-panel rounded-2xl p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-white/[0.1]">
         <div className="space-y-1.5">
           <p className="text-xs font-semibold uppercase tracking-wider text-[#00D98B]">
-            Client Registration Status Centre
+            {BRAND.publicName} · Account Activation Status
           </p>
-          <h1 className="tp-page-title text-[#F8FAFC]">Registration Status</h1>
+          <h1 className="tp-page-title text-[#F8FAFC]">
+            {manualStatus === 'pending_activation'
+              ? 'Registration Confirmed — Awaiting Activation'
+              : manualStatus === 'under_review'
+                ? 'Registration Under Review'
+                : manualStatus === 'information_required'
+                  ? 'Additional Information Required'
+                  : manualStatus === 'active'
+                    ? 'Account Activated'
+                    : manualStatus === 'rejected'
+                      ? 'Registration Not Approved'
+                      : 'Account Suspended'}
+          </h1>
           <p className="text-xs text-[#94A3B8]">
             Reference: <span className="font-mono text-[#F8FAFC] font-semibold">{refNumber}</span>
-            {liveProfile?.registrationSubmittedAt ? ` · Submitted ${fmtDate(liveProfile.registrationSubmittedAt)}` : ''}
+            {liveProfile?.email ? ` · ${liveProfile.email}` : ''}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className={`px-3 py-1.5 text-xs font-bold rounded-lg border ${computed.badgeTone}`}>
-            {computed.label}
-          </span>
-          <span className="px-2.5 py-1.5 text-[11px] font-mono font-semibold rounded-lg border border-white/10 bg-white/[0.04] text-[#CBD5E1]">
-            {ACCOUNT_LIFECYCLE_LABELS[computed.lifecycleStatus]}
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <span className={`px-3.5 py-1.5 text-xs font-bold rounded-lg border ${MANUAL_STATUS_BADGES[manualStatus]}`}>
+            {MANUAL_STATUS_LABELS[manualStatus]}
           </span>
           <button
             type="button"
@@ -408,14 +307,49 @@ export function RegistrationStatusView({
         </div>
       </div>
 
-      {/* Stage Guidance Banner */}
-      <div className="glass-panel rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <p className="text-sm font-bold text-[#F8FAFC]">{computed.label}</p>
-          <p className="text-xs text-[#94A3B8] leading-relaxed">{computed.description}</p>
-          <p className="text-[11px] text-[#64748B]">
-            Administrative statuses are read-only for clients and updated strictly by verified TASKPAY.COM workflows.
-          </p>
+      {/* Primary Status Explanation */}
+      <div className="glass-panel rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3.5">
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+              manualStatus === 'active'
+                ? 'bg-[#00D98B]/15 border-[#00D98B]/30 text-[#00D98B]'
+                : manualStatus === 'under_review'
+                  ? 'bg-[#38BDF8]/15 border-[#38BDF8]/30 text-[#38BDF8]'
+                  : manualStatus === 'information_required'
+                    ? 'bg-orange-500/15 border-orange-500/30 text-orange-300'
+                    : manualStatus === 'pending_activation'
+                      ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                      : 'bg-rose-500/15 border-rose-500/30 text-rose-300'
+            }`}
+          >
+            {manualStatus === 'active' ? (
+              <CheckCircle2 className="w-5 h-5" />
+            ) : manualStatus === 'under_review' ? (
+              <UserCheck className="w-5 h-5" />
+            ) : manualStatus === 'information_required' ? (
+              <Edit3 className="w-5 h-5" />
+            ) : manualStatus === 'pending_activation' ? (
+              <Clock className="w-5 h-5" />
+            ) : (
+              <AlertTriangle className="w-5 h-5" />
+            )}
+          </div>
+          <div className="space-y-1">
+            <p className="text-sm font-bold text-[#F8FAFC]">{MANUAL_STATUS_LABELS[manualStatus]}</p>
+            <p className="text-xs text-[#CBD5E1]/90 leading-relaxed max-w-2xl">
+              {MANUAL_STATUS_DESCRIPTIONS[manualStatus]}
+            </p>
+            {manualStatus === 'pending_activation' || manualStatus === 'under_review' || manualStatus === 'information_required' ? (
+              <p className="text-[11px] text-[#94A3B8]">
+                {manualStatus === 'information_required'
+                  ? 'Review progress: Please review the requested items below or contact support to continue.'
+                  : hasReviewerAssigned
+                    ? 'Review progress: An authorized reviewer has been assigned to your registration.'
+                    : 'Review progress: Your registration is queued for administrator assignment.'}
+              </p>
+            ) : null}
+          </div>
         </div>
         <div className="flex flex-wrap gap-2 shrink-0">
           {!firebaseUser?.emailVerified && (
@@ -429,25 +363,14 @@ export function RegistrationStatusView({
               {sendingEmail ? 'Sending...' : cooldownLeft > 0 ? `Resend in ${cooldownLeft}s` : 'Resend Verification'}
             </button>
           )}
-          {(computed.status === 'approved_awaiting_activation' || computed.status === 'activation_payment_pending') &&
-            onOpenActivation && (
-              <button
-                type="button"
-                onClick={onOpenActivation}
-                className="cta-emerald-glow inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00D98B] hover:bg-[#0BE897] text-[#050A12] text-xs font-bold cursor-pointer"
-              >
-                <CreditCard className="w-3.5 h-3.5" />
-                Activate Your TASKPAY.COM Account
-              </button>
-            )}
-          {computed.workplaceGranted && onEnterWorkplace && (
+          {isActive && onEnterWorkplace && (
             <button
               type="button"
               onClick={onEnterWorkplace}
-              className="cta-emerald-glow inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#00D98B] hover:bg-[#0BE897] text-[#050A12] text-xs font-bold cursor-pointer"
+              className="cta-emerald-glow inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#00D98B] hover:bg-[#0BE897] text-[#050A12] text-xs font-bold cursor-pointer"
             >
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              Enter My Workplace
+              <ShieldCheck className="w-4 h-4" />
+              Enter Client Workplace
             </button>
           )}
         </div>
@@ -464,242 +387,192 @@ export function RegistrationStatusView({
         </div>
       )}
 
-      {/* Rejected / Suspended Reason Alert */}
-      {(computed.status === 'rejected' || computed.status === 'suspended') && (
+      {/* Missing Information Request Alert */}
+      {liveProfile?.missingInfoRequest && manualStatus !== 'active' && manualStatus !== 'suspended' && (
+        <div className="rounded-2xl p-5 bg-amber-500/10 border border-amber-500/30 space-y-2">
+          <div className="flex items-center gap-2 text-amber-200 font-bold text-sm">
+            <Edit3 className="w-4 h-4" />
+            Additional Information Requested
+          </div>
+          <p className="text-xs text-amber-100/90 leading-relaxed">
+            {liveProfile.missingInfoRequest.message}
+          </p>
+          {liveProfile.missingInfoRequest.requestedItems?.length > 0 && (
+            <ul className="list-disc list-inside text-xs text-amber-200/90 space-y-0.5 pt-1">
+              {liveProfile.missingInfoRequest.requestedItems.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          )}
+          <p className="text-[11px] text-[#CBD5E1]/80 pt-1">
+            To reply with requested details, contact{' '}
+            <a href={`mailto:${BRAND.publicSupportEmail}`} className="text-[#38BDF8] hover:underline">
+              {BRAND.publicSupportEmail}
+            </a>{' '}
+            quoting reference <span className="font-mono">{refNumber}</span>.
+          </p>
+        </div>
+      )}
+
+      {/* Rejection / Suspension Reason */}
+      {(manualStatus === 'rejected' || manualStatus === 'suspended') && (
         <div className="rounded-2xl p-5 bg-rose-500/12 border border-rose-500/35 space-y-2">
           <div className="flex items-center gap-2 text-rose-200 font-bold text-sm">
             <AlertTriangle className="w-4 h-4" />
-            {computed.status === 'rejected' ? 'Rejection Reason' : 'Suspension Reason'}
+            {manualStatus === 'rejected' ? 'Rejection Reason' : 'Suspension Reason'}
           </div>
           <p className="text-xs text-rose-100/90 leading-relaxed">
-            {computed.status === 'rejected'
+            {manualStatus === 'rejected'
               ? liveProfile?.rejectionReason || liveProfile?.statusReason || 'No specific reason recorded.'
-              : liveProfile?.suspensionReason || liveProfile?.statusReason || 'Contact support for details.'}
+              : liveProfile?.suspensionReason || liveProfile?.statusReason || 'Contact support for assistance.'}
           </p>
           <p className="text-[11px] text-rose-200/80">
-            Need help? Contact {BRAND.publicSupportEmail} quoting reference {refNumber}.
+            Need help? Contact{' '}
+            <a href={`mailto:${BRAND.publicSupportEmail}`} className="underline">
+              {BRAND.publicSupportEmail}
+            </a>{' '}
+            quoting reference {refNumber}.
           </p>
         </div>
       )}
 
-      {/* Safe existing-client Terms & Privacy Policy completion card */}
-      {needsPolicyCompletion && (
-        <form onSubmit={(e) => void handleCompletePolicies(e)} className="glass-panel rounded-2xl p-6 space-y-4 border border-[#00D98B]/30">
-          <div className="flex items-start gap-3">
-            <ShieldCheck className="w-5 h-5 text-[#00D98B] shrink-0 mt-0.5" />
-            <div>
-              <h2 className="text-sm font-bold text-[#F8FAFC]">
-                Complete Terms &amp; Privacy Acceptance
-              </h2>
-              <p className="text-xs text-[#94A3B8] mt-1 leading-relaxed">
-                Your existing account and data are completely preserved. Confirm both agreements below to save your verified acceptance records (version <span className="font-mono text-[#CBD5E1]">v{liveProfile?.termsVersion || POLICY_DEFAULT_VERSION}</span>) and unlock automatic activation into your workplace.
-              </p>
+      {/* Corrections Form (when specific editable fields are flagged) */}
+      {liveProfile?.approvalStatus === 'changes_requested' &&
+        liveProfile.correctionRequest &&
+        liveProfile.correctionRequest.affectedFields?.length > 0 && (
+          <form onSubmit={(e) => void handleResubmit(e)} className="glass-panel rounded-2xl p-6 space-y-4 border border-amber-500/30">
+            <div className="flex items-start gap-3">
+              <Edit3 className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-sm font-bold text-[#F8FAFC]">
+                  Update Requested Information (Round {liveProfile.correctionRequest.round})
+                </h2>
+                <p className="text-xs text-amber-200/90 mt-1 leading-relaxed">
+                  {liveProfile.correctionRequest.instructions}
+                </p>
+              </div>
             </div>
-          </div>
-          <div className="space-y-2.5 pt-1">
-            <label className="flex items-start gap-2.5 text-xs text-[#CBD5E1] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={acceptTerms}
-                onChange={(e) => setAcceptTerms(e.target.checked)}
-                className="accent-[#00D98B] mt-0.5"
-              />
-              <span>
-                I have read and accept the{' '}
-                <a href="/policies/TP-GEN-001" className="text-[#38BDF8] hover:underline font-medium">
-                  TASKPAY.COM Terms and Conditions (v{liveProfile?.termsVersion || POLICY_DEFAULT_VERSION})
-                </a>
-                .
-              </span>
-            </label>
-            <label className="flex items-start gap-2.5 text-xs text-[#CBD5E1] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={acceptPrivacy}
-                onChange={(e) => setAcceptPrivacy(e.target.checked)}
-                className="accent-[#00D98B] mt-0.5"
-              />
-              <span>
-                I acknowledge and accept the{' '}
-                <a href="/policies/TP-GEN-002" className="text-[#38BDF8] hover:underline font-medium">
-                  Client Privacy Policy (v{liveProfile?.privacyVersion || POLICY_DEFAULT_VERSION})
-                </a>
-                .
-              </span>
-            </label>
-          </div>
-          <div className="flex justify-end pt-1">
-            <button
-              type="submit"
-              disabled={!acceptTerms || !acceptPrivacy || savingPolicies}
-              className="cta-emerald-glow inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#00D98B] hover:bg-[#0BE897] text-[#050A12] text-xs font-bold disabled:opacity-50 cursor-pointer"
-            >
-              {savingPolicies ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
-              {savingPolicies ? 'Recording & Activating...' : 'Accept & Activate My Account'}
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Corrections Requested Editable Form (ONLY flagged fields) */}
-      {liveProfile?.approvalStatus === 'changes_requested' && liveProfile.correctionRequest && (
-        <form onSubmit={(e) => void handleResubmit(e)} className="glass-panel rounded-2xl p-6 space-y-4 border border-amber-500/30">
-          <div className="flex items-start gap-3">
-            <Edit3 className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
-            <div>
-              <h2 className="text-sm font-bold text-[#F8FAFC]">
-                Corrections Requested (Round {liveProfile.correctionRequest.round})
-              </h2>
-              <p className="text-xs text-amber-200/90 mt-1 leading-relaxed">
-                {liveProfile.correctionRequest.instructions}
-              </p>
-              <p className="text-[11px] text-[#94A3B8] mt-1">
-                Requested {fmtDate(liveProfile.correctionRequest.requestedAt)} by administration.
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-            {liveProfile.correctionRequest.affectedFields.map((fieldKey) => {
-              const spec = CORRECTABLE_FIELDS.find((f) => f.key === fieldKey);
-              if (!spec) return null;
-              const val = fieldValues[fieldKey] ?? '';
-              return (
-                <div key={fieldKey} className={spec.inputType === 'textarea' ? 'sm:col-span-2' : ''}>
-                  <label className="block text-xs font-medium text-[#CBD5E1] mb-1.5">
-                    {spec.label} {spec.required ? '*' : ''}
-                  </label>
-                  {spec.inputType === 'textarea' ? (
-                    <textarea
-                      rows={3}
-                      value={val}
-                      onChange={(e) => setFieldValues((prev) => ({ ...prev, [fieldKey]: e.target.value }))}
-                      className="tp-input"
-                    />
-                  ) : spec.inputType === 'select' && fieldKey === 'preferredContact' ? (
-                    <select
-                      value={val || 'email'}
-                      onChange={(e) => setFieldValues((prev) => ({ ...prev, [fieldKey]: e.target.value }))}
-                      className="tp-input"
-                    >
-                      <option value="email" className="bg-[#080F1B]">Email</option>
-                      <option value="phone" className="bg-[#080F1B]">Phone Call / SMS</option>
-                      <option value="whatsapp" className="bg-[#080F1B]">WhatsApp</option>
-                    </select>
-                  ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+              {liveProfile.correctionRequest.affectedFields.map((fieldKey) => {
+                const spec = CORRECTABLE_FIELDS.find((f) => f.key === fieldKey);
+                if (!spec) return null;
+                const val = fieldValues[fieldKey] ?? '';
+                return (
+                  <div key={fieldKey} className={spec.inputType === 'textarea' ? 'sm:col-span-2' : ''}>
+                    <label className="block text-xs font-medium text-[#CBD5E1] mb-1.5">
+                      {spec.label} {spec.required ? '*' : ''}
+                    </label>
                     <input
-                      type={spec.inputType}
+                      type={spec.inputType === 'textarea' ? 'text' : spec.inputType}
                       value={val}
                       onChange={(e) => setFieldValues((prev) => ({ ...prev, [fieldKey]: e.target.value }))}
                       className="tp-input"
                     />
-                  )}
-                </div>
-              );
-            })}
-          </div>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={resubmitting}
+                className="cta-emerald-glow inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#00D98B] hover:bg-[#0BE897] text-[#050A12] text-xs font-bold disabled:opacity-60 cursor-pointer"
+              >
+                {resubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                {resubmitting ? 'Submitting...' : 'Submit Updated Details'}
+              </button>
+            </div>
+          </form>
+        )}
 
-          <div className="flex justify-end pt-2">
-            <button
-              type="submit"
-              disabled={resubmitting}
-              className="cta-emerald-glow inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#00D98B] hover:bg-[#0BE897] text-[#050A12] text-xs font-bold disabled:opacity-60 cursor-pointer"
-            >
-              {resubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-              {resubmitting ? 'Resubmitting...' : 'Resubmit for Review'}
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Two-column Tracker & 5 Essential Activation Requirements */}
+      {/* Review Progress & Submitted Details Summary */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="glass-panel rounded-2xl p-6 space-y-4">
-          <h2 className="text-sm font-bold text-[#F8FAFC]">Verification &amp; Activation Timeline</h2>
+          <h2 className="text-sm font-bold text-[#F8FAFC]">Activation Review Progress</h2>
           <div className="space-y-3">
-            {computed.steps.map((step) => {
-              const icon =
-                step.state === 'done' || step.state === 'not_required' ? (
-                  <CheckCircle2 className="w-5 h-5 text-[#00D98B]" />
-                ) : step.state === 'error' ? (
-                  <XCircle className="w-5 h-5 text-rose-400" />
-                ) : step.state === 'active' ? (
-                  <Loader2 className="w-5 h-5 text-[#38BDF8] animate-spin" />
-                ) : (
-                  <Clock className="w-5 h-5 text-[#64748B]" />
-                );
-              return (
-                <div
-                  key={step.key}
-                  className="flex items-start gap-3 p-3 rounded-xl bg-[#080F1B]/60 border border-white/[0.06]"
-                >
-                  <div className="shrink-0 mt-0.5">{icon}</div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-bold text-[#F8FAFC]">
-                        {step.num}. {step.title}
-                      </p>
-                      {step.timestampIso && (
-                        <span className="text-[10px] text-[#94A3B8] shrink-0">{fmtDate(step.timestampIso)}</span>
-                      )}
-                    </div>
-                    <p className="text-xs text-[#94A3B8] mt-0.5">{step.detail}</p>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="glass-panel rounded-2xl p-6 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-[#F8FAFC]">Five Essential Activation Requirements</h2>
-            <span className="text-[11px] font-semibold text-[#94A3B8]">
-              {computed.conditions.filter((c) => c.passed).length}/{computed.conditions.length} Passed
-            </span>
-          </div>
-          <div className="space-y-2.5">
-            {computed.conditions.map((c) => (
+            {progressSteps.map((step) => (
               <div
-                key={c.key}
+                key={step.num}
                 className="flex items-start gap-3 p-3 rounded-xl bg-[#080F1B]/60 border border-white/[0.06]"
               >
-                {c.passed ? (
-                  <ShieldCheck className="w-4 h-4 text-[#00D98B] shrink-0 mt-0.5" />
-                ) : (
-                  <Clock className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                )}
+                <div className="shrink-0 mt-0.5">
+                  {step.state === 'done' ? (
+                    <CheckCircle2 className="w-5 h-5 text-[#00D98B]" />
+                  ) : step.state === 'error' ? (
+                    <XCircle className="w-5 h-5 text-rose-400" />
+                  ) : step.state === 'active' ? (
+                    <Loader2 className="w-5 h-5 text-[#38BDF8] animate-spin" />
+                  ) : (
+                    <Clock className="w-5 h-5 text-[#64748B]" />
+                  )}
+                </div>
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-[#F8FAFC]">{c.label}</p>
-                  <p className="text-[11px] text-[#94A3B8] mt-0.5">{c.detail}</p>
+                  <p className="text-xs font-bold text-[#F8FAFC]">
+                    {step.num}. {step.title}
+                  </p>
+                  <p className="text-xs text-[#94A3B8] mt-0.5 leading-relaxed">{step.detail}</p>
                 </div>
               </div>
             ))}
           </div>
         </div>
+
+        <div className="glass-panel rounded-2xl p-6 space-y-4">
+          <h2 className="text-sm font-bold text-[#F8FAFC]">Submitted Account Summary</h2>
+          <dl className="divide-y divide-white/[0.06] text-xs">
+            <div className="py-2.5 flex justify-between gap-4">
+              <dt className="text-[#94A3B8]">Full Name</dt>
+              <dd className="text-[#F8FAFC] font-medium text-right">{liveProfile?.displayName || '—'}</dd>
+            </div>
+            <div className="py-2.5 flex justify-between gap-4">
+              <dt className="text-[#94A3B8]">Email Address</dt>
+              <dd className="text-[#F8FAFC] font-medium text-right truncate">{liveProfile?.email || firebaseUser?.email || '—'}</dd>
+            </div>
+            <div className="py-2.5 flex justify-between gap-4">
+              <dt className="text-[#94A3B8]">Phone Number</dt>
+              <dd className="text-[#F8FAFC] font-medium text-right">{liveProfile?.contactPhone || privateProfile?.phone || '—'}</dd>
+            </div>
+            <div className="py-2.5 flex justify-between gap-4">
+              <dt className="text-[#94A3B8]">Location</dt>
+              <dd className="text-[#F8FAFC] font-medium text-right">
+                {[liveProfile?.city, liveProfile?.country].filter(Boolean).join(', ') || '—'}
+              </dd>
+            </div>
+            <div className="py-2.5 flex justify-between gap-4">
+              <dt className="text-[#94A3B8]">Reviewer Status</dt>
+              <dd className="text-[#38BDF8] font-medium text-right">
+                {manualStatus === 'active'
+                  ? 'Approved'
+                  : hasReviewerAssigned
+                    ? 'Reviewer Assigned'
+                    : 'Awaiting Assignment'}
+              </dd>
+            </div>
+          </dl>
+
+          <div className="pt-2 border-t border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-[11px] text-[#94A3B8]">
+              Support: <span className="text-[#F8FAFC]">{BRAND.publicSupportEmail}</span>
+            </p>
+            <button
+              type="button"
+              onClick={() => (onContactSupport ? onContactSupport() : window.location.assign('/contact'))}
+              className="glass-btn inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] rounded-xl cursor-pointer"
+            >
+              <HelpCircle className="w-3.5 h-3.5 text-[#38BDF8]" />
+              Contact Support
+            </button>
+          </div>
+        </div>
       </div>
 
-      {/* Registration History */}
-      <div className="glass-panel rounded-2xl p-6 space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-bold text-[#F8FAFC]">Registration Event History</h2>
-          <button
-            type="button"
-            onClick={() => (onContactSupport ? onContactSupport() : window.location.assign('/contact'))}
-            className="glass-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] rounded-xl cursor-pointer"
-          >
-            <HelpCircle className="w-3.5 h-3.5 text-[#38BDF8]" />
-            Contact Support
-          </button>
-        </div>
-        {historyList.length === 0 ? (
-          <p className="text-xs text-[#94A3B8]">
-            No lifecycle events logged yet. Updates will appear here in real time.
-          </p>
-        ) : (
+      {/* Event History */}
+      {historyList.length > 0 && (
+        <div className="glass-panel rounded-2xl p-6 space-y-3">
+          <h2 className="text-sm font-bold text-[#F8FAFC]">Activation &amp; Review History</h2>
           <div className="divide-y divide-white/[0.06]">
             {historyList.map((entry) => (
-              <div key={entry.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <div key={entry.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                 <div>
                   <p className="font-semibold text-[#F8FAFC]">{entry.title}</p>
                   <p className="text-[#94A3B8] mt-0.5">{entry.detail}</p>
@@ -708,8 +581,8 @@ export function RegistrationStatusView({
               </div>
             ))}
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 
@@ -719,29 +592,17 @@ export function RegistrationStatusView({
     <div className="min-h-screen bg-[#050A12] text-[#F8FAFC] flex flex-col relative overflow-x-clip">
       <AmbientBackdrop />
       <header className="sticky top-0 z-20 glass-nav px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-        <BrandMark />
-        <div className="flex items-center gap-3">
-          {onOpenActivation && (
-            <button
-              type="button"
-              onClick={onOpenActivation}
-              className="glass-btn hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#CBD5E1] hover:text-[#F8FAFC] rounded-xl cursor-pointer"
-            >
-              <CreditCard className="w-3.5 h-3.5 text-[#00D98B]" />
-              Activation
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={signOut}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" />
-            Sign out
-          </button>
-        </div>
+        <BrandMark variant="public" />
+        <button
+          type="button"
+          onClick={() => void signOut()}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#94A3B8] hover:text-[#F8FAFC] cursor-pointer"
+        >
+          <LogOut className="w-4 h-4" />
+          Sign out
+        </button>
       </header>
-      <main className="relative z-10 flex-1 max-w-5xl w-full mx-auto px-4 py-8 sm:py-10">{body}</main>
+      <main className="relative z-10 flex-1 max-w-4xl w-full mx-auto px-4 py-8 sm:py-10">{body}</main>
     </div>
   );
 }

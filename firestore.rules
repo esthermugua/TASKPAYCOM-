@@ -39,23 +39,36 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
+    function tokenEmailLower() {
+      return ('email' in request.auth.token) && request.auth.token.email is string
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    function adminDocExists() {
+      return exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function adminDoc() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data;
+    }
+
     // Trusted RBAC checks anchored on verified Firestore UID record (never client payload)
     // Bootstrapped owner record strictly requires email_verified == true
     function isSuperAdmin() {
       return isVerifiedUser() && (
-        request.auth.token.email.lower() == 'tderiv35@gmail.com' ||
+        tokenEmailLower() == 'tderiv35@gmail.com' ||
         (userExists() && userDoc().role == 'super_admin' && userDoc().status == 'active') ||
-        (exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin')
+        (adminDocExists() && ('role' in adminDoc()) && adminDoc().role == 'super_admin')
       );
     }
 
     function isAdminOrAbove() {
       return isSuperAdmin() || (
-        isVerifiedUser() &&
-        userExists() &&
-        userDoc().role == 'admin' &&
-        userDoc().status == 'active'
+        isVerifiedUser() && (
+          (userExists() && userDoc().role == 'admin' && userDoc().status == 'active') ||
+          (adminDocExists() && (!('role' in adminDoc()) || adminDoc().role in ['admin', 'super_admin']))
+        )
       );
     }
 
@@ -66,6 +79,29 @@ service cloud.firestore {
         userDoc().role == 'staff' &&
         userDoc().status == 'active'
       );
+    }
+
+    function hasStaffPermission(perm) {
+      return isSuperAdmin() || (
+        isVerifiedUser() &&
+        userExists() &&
+        userDoc().status == 'active' &&
+        userDoc().role in ['staff', 'admin'] &&
+        ('permissions' in userDoc()) &&
+        userDoc().permissions is list &&
+        perm in userDoc().permissions
+      );
+    }
+
+    function isAssignedStaffForData(data) {
+      return isVerifiedUser() &&
+        userExists() &&
+        userDoc().role == 'staff' &&
+        userDoc().status == 'active' &&
+        data.role == 'client' && (
+          (('assignedReviewerUid' in data) && data.assignedReviewerUid == request.auth.uid) ||
+          hasStaffPermission('activate_any_client')
+        );
     }
 
     function isNonNegNumber(n) {
@@ -122,6 +158,13 @@ service cloud.firestore {
           'postActivationReviewedAt', 'postActivationReviewedBy',
           'phoneVerificationStatus', 'supportingDocsStatus',
           'missingInfoRequest', 'policyAcceptancesVerifiedAt', 'recoveryMigratedAt',
+          'contactPhone', 'assignedReviewerUid', 'assignedReviewerName',
+          'assignedReviewerEmail', 'assignedAt', 'assignedBy',
+          'activatedByUid', 'activatedByEmail', 'internalReviewNotes',
+          'onboardingTriggerId', 'onboardingTriggeredAt',
+          'welcomePopupSeen', 'welcomePopupSeenAt',
+          'tutorialStarted', 'tutorialCompleted', 'tutorialCompletedAt',
+          'currentTutorialStep', 'lastTutorialUpdate',
           'lastActivityAt', 'lastLoginAt', 'createdAt', 'updatedAt'
         ])
         && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
@@ -202,7 +245,7 @@ service cloud.firestore {
         && (!('workplaceWelcomeSeenAt' in data) || (data.workplaceWelcomeSeenAt is string && data.workplaceWelcomeSeenAt.size() <= 40))
         && (!('workplaceAccessGrantedAt' in data) || (data.workplaceAccessGrantedAt is string && data.workplaceAccessGrantedAt.size() <= 40))
         && (!('activatedAt' in data) || (data.activatedAt is string && data.activatedAt.size() <= 40))
-        && (!('accountLifecycleStatus' in data) || data.accountLifecycleStatus in ['PENDING_EMAIL', 'ACTIVATION_READY', 'ACTIVE_REVIEW_PENDING', 'ACTIVE_VERIFIED', 'CORRECTION_REQUIRED', 'SUSPENDED', 'PENDING_EMAIL_VERIFICATION', 'PENDING_ADMIN_APPROVAL', 'APPROVED', 'ACTIVE', 'REJECTED'])
+        && (!('accountLifecycleStatus' in data) || data.accountLifecycleStatus in ['pending_activation', 'under_review', 'information_required', 'active', 'rejected', 'suspended', 'PENDING_EMAIL', 'ACTIVATION_READY', 'ACTIVE_REVIEW_PENDING', 'ACTIVE_VERIFIED', 'CORRECTION_REQUIRED', 'SUSPENDED', 'PENDING_EMAIL_VERIFICATION', 'PENDING_ADMIN_APPROVAL', 'APPROVED', 'ACTIVE', 'REJECTED'])
         && (!('postActivationReviewStatus' in data) || data.postActivationReviewStatus in ['not_started', 'pending', 'in_review', 'info_requested', 'correction_required', 'completed', 'restricted'])
         && (!('postActivationReviewNote' in data) || (data.postActivationReviewNote is string && data.postActivationReviewNote.size() <= 500))
         && (!('postActivationReviewedAt' in data) || (data.postActivationReviewedAt is string && data.postActivationReviewedAt.size() <= 40))
@@ -212,6 +255,24 @@ service cloud.firestore {
         && (!('missingInfoRequest' in data) || data.missingInfoRequest == null || data.missingInfoRequest is map)
         && (!('policyAcceptancesVerifiedAt' in data) || (data.policyAcceptancesVerifiedAt is string && data.policyAcceptancesVerifiedAt.size() <= 40))
         && (!('recoveryMigratedAt' in data) || (data.recoveryMigratedAt is string && data.recoveryMigratedAt.size() <= 40))
+        && (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 40))
+        && (!('assignedReviewerUid' in data) || (data.assignedReviewerUid is string && data.assignedReviewerUid.size() <= 128))
+        && (!('assignedReviewerName' in data) || (data.assignedReviewerName is string && data.assignedReviewerName.size() <= 120))
+        && (!('assignedReviewerEmail' in data) || (data.assignedReviewerEmail is string && data.assignedReviewerEmail.size() <= 160))
+        && (!('assignedAt' in data) || (data.assignedAt is string && data.assignedAt.size() <= 40))
+        && (!('assignedBy' in data) || (data.assignedBy is string && data.assignedBy.size() <= 160))
+        && (!('activatedByUid' in data) || (data.activatedByUid is string && data.activatedByUid.size() <= 128))
+        && (!('activatedByEmail' in data) || (data.activatedByEmail is string && data.activatedByEmail.size() <= 160))
+        && (!('internalReviewNotes' in data) || (data.internalReviewNotes is string && data.internalReviewNotes.size() <= 1000))
+        && (!('onboardingTriggerId' in data) || (data.onboardingTriggerId is string && data.onboardingTriggerId.size() <= 80))
+        && (!('onboardingTriggeredAt' in data) || (data.onboardingTriggeredAt is string && data.onboardingTriggeredAt.size() <= 40))
+        && (!('welcomePopupSeen' in data) || data.welcomePopupSeen is bool)
+        && (!('welcomePopupSeenAt' in data) || (data.welcomePopupSeenAt is string && data.welcomePopupSeenAt.size() <= 40))
+        && (!('tutorialStarted' in data) || data.tutorialStarted is bool)
+        && (!('tutorialCompleted' in data) || data.tutorialCompleted is bool)
+        && (!('tutorialCompletedAt' in data) || (data.tutorialCompletedAt is string && data.tutorialCompletedAt.size() <= 40))
+        && (!('currentTutorialStep' in data) || (data.currentTutorialStep is number && data.currentTutorialStep >= 1 && data.currentTutorialStep <= 7))
+        && (!('lastTutorialUpdate' in data) || (data.lastTutorialUpdate is string && data.lastTutorialUpdate.size() <= 40))
         && (!('lastActivityAt' in data) || data.lastActivityAt is timestamp)
         && (!('lastLoginAt' in data) || data.lastLoginAt is timestamp)
         && data.createdAt is timestamp
@@ -223,7 +284,7 @@ service cloud.firestore {
         && isValidId(incoming().lastInviteId)
         && exists(/databases/$(database)/documents/roleInvites/$(incoming().lastInviteId))
         && get(/databases/$(database)/documents/roleInvites/$(incoming().lastInviteId)).data.status == 'pending'
-        && get(/databases/$(database)/documents/roleInvites/$(incoming().lastInviteId)).data.email.lower() == request.auth.token.email.lower()
+        && get(/databases/$(database)/documents/roleInvites/$(incoming().lastInviteId)).data.email.lower() == tokenEmailLower()
         && incoming().role == get(/databases/$(database)/documents/roleInvites/$(incoming().lastInviteId)).data.role
         && incoming().department == get(/databases/$(database)/documents/roleInvites/$(incoming().lastInviteId)).data.department
         && (
@@ -620,12 +681,12 @@ service cloud.firestore {
 
     // Role Invitations (Super Admin issues; verified recipient can read/claim only their own matching invite)
     match /roleInvites/{inviteId} {
-      allow get: if isValidId(inviteId) && (isSuperAdmin() || (isVerifiedUser() && existing().email.lower() == request.auth.token.email.lower()));
-      allow list: if isSuperAdmin() || (isVerifiedUser() && resource.data.email.lower() == request.auth.token.email.lower());
+      allow get: if isValidId(inviteId) && (isSuperAdmin() || (isVerifiedUser() && tokenEmailLower() != '' && existing().email.lower() == tokenEmailLower()));
+      allow list: if isSuperAdmin() || (isVerifiedUser() && tokenEmailLower() != '' && resource.data.email.lower() == tokenEmailLower());
       allow create: if isSuperAdmin() && isValidId(inviteId) && isValidRoleInvite(incoming()) && incoming().id == inviteId && incoming().status == 'pending' && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(inviteId) && isValidRoleInvite(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
         (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'department', 'position', 'permissions', 'status', 'updatedAt'])) ||
-        (isVerifiedUser() && existing().status == 'pending' && existing().email.lower() == request.auth.token.email.lower() && incoming().status == 'claimed' && incoming().claimedByUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'updatedAt']))
+        (isVerifiedUser() && tokenEmailLower() != '' && existing().status == 'pending' && existing().email.lower() == tokenEmailLower() && incoming().status == 'claimed' && incoming().claimedByUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'updatedAt']))
       );
       allow delete: if isSuperAdmin() && isValidId(inviteId);
     }
@@ -634,13 +695,13 @@ service cloud.firestore {
     match /authLogs/{logId} {
       allow get: if isSuperAdmin() && isValidId(logId);
       allow list: if isSuperAdmin();
-      allow create: if isVerifiedUser() && isValidId(logId) && isValidAuthLog(incoming()) && incoming().id == logId && incoming().uid == request.auth.uid && incoming().email == request.auth.token.email && incoming().createdAt == request.time;
+      allow create: if isVerifiedUser() && isValidId(logId) && isValidAuthLog(incoming()) && incoming().id == logId && incoming().uid == request.auth.uid && ('email' in request.auth.token) && incoming().email == request.auth.token.email && incoming().createdAt == request.time;
     }
 
     // Central Account Registry (UID-keyed)
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdminOrAbove());
-      allow list: if isAdminOrAbove();
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdminOrAbove() || isAssignedStaffForData(existing()));
+      allow list: if isAdminOrAbove() || isAssignedStaffForData(resource.data);
 
       allow create: if isVerifiedUser()
         && isOwner(userId)
@@ -649,13 +710,14 @@ service cloud.firestore {
         && incoming().uid == userId
         && (
           incoming().role == 'client' ||
-          (incoming().role == 'super_admin' && request.auth.token.email.lower() == 'tderiv35@gmail.com') ||
+          (incoming().role == 'super_admin' && tokenEmailLower() == 'tderiv35@gmail.com') ||
           isMatchingInviteClaim(userId)
         )
         && (
-          incoming().role != 'client' || (
-            (!('approvalStatus' in incoming()) || incoming().approvalStatus == 'pending')
-            && (!('accountLifecycleStatus' in incoming()) || incoming().accountLifecycleStatus in ['PENDING_EMAIL', 'ACTIVATION_READY', 'PENDING_EMAIL_VERIFICATION', 'PENDING_ADMIN_APPROVAL'])
+          (incoming().role == 'client'
+            && incoming().status == 'pending'
+            && (!('approvalStatus' in incoming()) || incoming().approvalStatus == 'pending')
+            && incoming().accountLifecycleStatus == 'pending_activation'
             && (!('emailVerified' in incoming()) || incoming().emailVerified == request.auth.token.email_verified)
             && (!('activationPaid' in incoming()) || incoming().activationPaid == false)
             && (!('outstandingFeeUsd' in incoming()) || incoming().outstandingFeeUsd == 0)
@@ -663,20 +725,26 @@ service cloud.firestore {
             && (!('permissions' in incoming()) || incoming().permissions.size() == 0)
             && (!('phoneVerified' in incoming()) || incoming().phoneVerified == false)
             && (!('phoneVerificationStatus' in incoming()) || incoming().phoneVerificationStatus == 'unverified')
-            && (!('postActivationReviewStatus' in incoming()) || incoming().postActivationReviewStatus in ['not_started', 'pending'])
             && !('approvedAt' in incoming())
             && !('approvedBy' in incoming())
             && !('activatedAt' in incoming())
-            && !('postActivationReviewedAt' in incoming())
-            && !('postActivationReviewedBy' in incoming())
+            && !('activatedByUid' in incoming())
+            && !('activatedByEmail' in incoming())
+            && !('assignedReviewerUid' in incoming())
+            && !('assignedReviewerName' in incoming())
+            && !('assignedReviewerEmail' in incoming())
+            && !('assignedAt' in incoming())
+            && !('assignedBy' in incoming())
             && !('rejectedAt' in incoming())
             && !('rejectedBy' in incoming())
             && !('suspendedAt' in incoming())
             && !('suspendedBy' in incoming())
             && !('workplaceAccessGrantedAt' in incoming())
-          )
+            && !('onboardingTriggerId' in incoming())
+            && !('onboardingTriggeredAt' in incoming()))
+          ||
+          (incoming().role != 'client' && incoming().status == 'active')
         )
-        && incoming().status == 'active'
         && incoming().tier == 'starter'
         && incoming().walletBalance == 0
         && incoming().pendingBalance == 0
@@ -693,7 +761,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Tier 1: Super Admin full account governance (emailVerified stays strictly Auth-synced, never falsified)
+          // Tier 1: Super Admin full account governance (ONLY Super Admin can suspend, reactivate suspended, assign reviewers, override decisions, or migrate legacy statuses)
           (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'preferredName', 'handle', 'photoURL', 'gender', 'email',
             'country', 'county', 'city', 'locationType', 'accountType', 'occupation',
@@ -708,43 +776,104 @@ service cloud.firestore {
             'clientId', 'approvalStatus', 'statusReason', 'restrictions',
             'membershipStatus', 'membershipStartedAt', 'membershipExpiresAt',
             'registrationMethod', 'phoneVerified', 'outstandingFeeUsd',
-            'activationPaid', 'reviewNotes',
+            'activationPaid', 'reviewNotes', 'internalReviewNotes', 'contactPhone',
             'registrationReference', 'registrationSubmittedAt', 'emailVerifiedAt',
             'resubmittedAt', 'approvedAt', 'approvedBy',
             'rejectedAt', 'rejectedBy', 'rejectionReason',
             'suspendedAt', 'suspendedBy', 'suspensionReason',
             'correctionRequest', 'registrationHistory', 'referralCodeUsed',
             'workplaceWelcomeSeen', 'workplaceWelcomeSeenAt', 'workplaceAccessGrantedAt',
-            'activatedAt', 'accountLifecycleStatus',
+            'activatedAt', 'activatedByUid', 'activatedByEmail', 'accountLifecycleStatus',
+            'assignedReviewerUid', 'assignedReviewerName', 'assignedReviewerEmail',
+            'assignedAt', 'assignedBy',
             'postActivationReviewStatus', 'postActivationReviewNote',
             'postActivationReviewedAt', 'postActivationReviewedBy',
             'phoneVerificationStatus', 'supportingDocsStatus',
             'missingInfoRequest', 'policyAcceptancesVerifiedAt', 'recoveryMigratedAt',
+            'onboardingTriggerId', 'onboardingTriggeredAt',
+            'welcomePopupSeen', 'welcomePopupSeenAt',
+            'tutorialStarted', 'tutorialCompleted', 'tutorialCompletedAt',
+            'currentTutorialStep', 'lastTutorialUpdate',
             'lastActivityAt', 'lastLoginAt', 'updatedAt'
           ])) ||
-          // Tier 1B: Admin limited governance, registration & post-activation review (cannot assign roles or modify super_admins)
+          // Tier 1B: Admin manual review, activation & post-activation review (cannot suspend, reactivate suspended, assign reviewers, override final decisions, or touch super_admins)
           (isAdminOrAbove()
-            && existing().role != 'super_admin'
+            && !isSuperAdmin()
+            && existing().role == 'client'
             && incoming().role == existing().role
+            && existing().status != 'suspended'
+            && existing().status != 'disabled'
+            && (!('accountLifecycleStatus' in existing()) || !(existing().accountLifecycleStatus in ['suspended', 'SUSPENDED']))
+            && incoming().status in ['pending', 'active']
+            && (!('accountLifecycleStatus' in incoming()) || incoming().accountLifecycleStatus in [
+              'pending_activation', 'under_review', 'information_required', 'active', 'rejected',
+              'ACTIVE_REVIEW_PENDING', 'ACTIVE_VERIFIED', 'CORRECTION_REQUIRED', 'PENDING_EMAIL'
+            ])
+            && (
+              !('accountLifecycleStatus' in incoming().diff(existing()).affectedKeys()) ||
+              !('accountLifecycleStatus' in existing()) ||
+              existing().accountLifecycleStatus in [
+                'pending_activation', 'under_review', 'information_required',
+                'PENDING_EMAIL', 'ACTIVATION_READY', 'PENDING_ADMIN_APPROVAL',
+                'PENDING_EMAIL_VERIFICATION', 'CORRECTION_REQUIRED'
+              ] ||
+              (existing().accountLifecycleStatus in ['active', 'ACTIVE', 'ACTIVE_REVIEW_PENDING'] &&
+                incoming().accountLifecycleStatus in ['ACTIVE_VERIFIED', 'CORRECTION_REQUIRED'])
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'statusReason', 'approvalStatus', 'reviewNotes',
+              'status', 'statusReason', 'approvalStatus', 'reviewNotes', 'internalReviewNotes',
               'approvedAt', 'approvedBy', 'rejectedAt', 'rejectedBy', 'rejectionReason',
-              'suspendedAt', 'suspendedBy', 'suspensionReason',
               'correctionRequest', 'registrationHistory', 'workplaceAccessGrantedAt',
-              'activatedAt', 'accountLifecycleStatus',
+              'activatedAt', 'activatedByUid', 'activatedByEmail', 'accountLifecycleStatus',
+              'onboardingTriggerId', 'onboardingTriggeredAt', 'welcomePopupSeen',
               'postActivationReviewStatus', 'postActivationReviewNote',
               'postActivationReviewedAt', 'postActivationReviewedBy',
               'phoneVerified', 'phoneVerificationStatus', 'supportingDocsStatus',
-              'missingInfoRequest', 'recoveryMigratedAt',
-              'tier', 'walletBalance', 'pendingBalance', 'totalEarned', 'totalWithdrawn', 'updatedAt'
+              'missingInfoRequest', 'tier', 'walletBalance', 'pendingBalance',
+              'totalEarned', 'totalWithdrawn', 'updatedAt'
             ])) ||
-          // Tier 2A: Self onboarding, profile & login timestamp update (cannot alter role/status/approvalStatus/permissions)
+          // Tier 1C-Notes: Assigned Staff can save review/internal notes & history on assigned non-suspended clients (even if already active/rejected or legacy lifecycle)
+          (isAssignedStaffForData(existing())
+            && incoming().role == 'client'
+            && existing().status != 'suspended'
+            && existing().status != 'disabled'
+            && (!('accountLifecycleStatus' in existing()) || !(existing().accountLifecycleStatus in ['suspended', 'SUSPENDED']))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'reviewNotes', 'internalReviewNotes', 'registrationHistory', 'updatedAt'
+            ])) ||
+          // Tier 1C: Assigned Staff manual review & activation (strictly assigned clients OR activate_any_client permission; never suspend/reactivate/assign/override)
+          (isAssignedStaffForData(existing())
+            && incoming().role == 'client'
+            && existing().status != 'suspended'
+            && existing().status != 'disabled'
+            && (!('accountLifecycleStatus' in existing()) || !(existing().accountLifecycleStatus in ['suspended', 'SUSPENDED', 'active', 'ACTIVE', 'ACTIVE_VERIFIED', 'ACTIVE_REVIEW_PENDING', 'rejected', 'REJECTED']))
+            && incoming().status in ['pending', 'active']
+            && (!('accountLifecycleStatus' in incoming()) || incoming().accountLifecycleStatus in ['pending_activation', 'under_review', 'information_required', 'active', 'rejected'])
+            && (
+              !('accountLifecycleStatus' in incoming()) ||
+              incoming().accountLifecycleStatus != 'active' ||
+              (incoming().status == 'active' && incoming().approvalStatus == 'approved' && incoming().activatedByUid == request.auth.uid)
+            )
+            && (
+              !('accountLifecycleStatus' in incoming()) ||
+              incoming().accountLifecycleStatus != 'rejected' ||
+              (incoming().approvalStatus == 'rejected' && ('rejectionReason' in incoming()) && incoming().rejectionReason.size() >= 4)
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'statusReason', 'approvalStatus', 'reviewNotes', 'internalReviewNotes',
+              'approvedAt', 'approvedBy', 'activatedAt', 'activatedByUid', 'activatedByEmail',
+              'rejectedAt', 'rejectedBy', 'rejectionReason', 'missingInfoRequest',
+              'correctionRequest', 'registrationHistory', 'workplaceAccessGrantedAt',
+              'onboardingTriggerId', 'onboardingTriggeredAt', 'welcomePopupSeen',
+              'accountLifecycleStatus', 'updatedAt'
+            ])) ||
+          // Tier 2A: Self profile, onboarding progress & login timestamp update (cannot alter role/status/approvalStatus/accountLifecycleStatus/permissions/reviewer/onboardingTriggerId)
           (isOwner(userId)
             && (!('emailVerified' in incoming().diff(existing()).affectedKeys()) || incoming().emailVerified == request.auth.token.email_verified)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'preferredName', 'handle', 'photoURL', 'gender',
               'country', 'county', 'city', 'locationType', 'accountType', 'occupation',
-              'joinReason', 'preferredContact', 'businessName', 'businessCategory',
+              'joinReason', 'preferredContact', 'contactPhone', 'businessName', 'businessCategory',
               'businessLocation', 'businessWebsite', 'businessRegNumber',
               'staffIdNumber', 'adminIdNumber', 'termsAccepted', 'privacyAccepted',
               'termsAcceptedAt', 'privacyAcceptedAt', 'termsVersion', 'privacyVersion', 'policyAcceptancesVerifiedAt',
@@ -753,25 +882,29 @@ service cloud.firestore {
               'registrationReference', 'registrationSubmittedAt', 'emailVerifiedAt',
               'referralCodeUsed', 'registrationHistory',
               'workplaceWelcomeSeen', 'workplaceWelcomeSeenAt',
+              'welcomePopupSeen', 'welcomePopupSeenAt',
+              'tutorialStarted', 'tutorialCompleted', 'tutorialCompletedAt',
+              'currentTutorialStep', 'lastTutorialUpdate',
               'lastLoginAt', 'updatedAt'
             ])) ||
-          // Tier 2A-Reg: Client initial onboarding submission, idempotent pending retry, OR resubmission of requested corrections ONLY
+          // Tier 2A-Reg: Client initial registration submission or resubmission of requested info (ALWAYS pending_activation, NEVER self-activates!)
           (isOwner(userId)
             && existing().role == 'client'
-            && existing().status in ['active', 'pending']
+            && existing().status in ['pending', 'active']
+            && (!('accountLifecycleStatus' in existing()) || !(existing().accountLifecycleStatus in ['suspended', 'SUSPENDED', 'rejected', 'REJECTED']))
+            && incoming().status == existing().status
             && incoming().approvalStatus == 'pending'
-            && (!('accountLifecycleStatus' in incoming().diff(existing()).affectedKeys()) || incoming().accountLifecycleStatus in ['PENDING_EMAIL', 'ACTIVATION_READY', 'PENDING_ADMIN_APPROVAL'])
+            && incoming().accountLifecycleStatus == 'pending_activation'
             && (!('emailVerified' in incoming().diff(existing()).affectedKeys()) || incoming().emailVerified == request.auth.token.email_verified)
             && (
               ((!('onboardingComplete' in existing()) || existing().onboardingComplete == false) && incoming().onboardingComplete == true) ||
-              (!('approvalStatus' in existing()) && incoming().onboardingComplete == true) ||
-              ('approvalStatus' in existing() && existing().approvalStatus == 'pending' && incoming().onboardingComplete == true) ||
-              ('approvalStatus' in existing() && existing().approvalStatus == 'changes_requested')
+              ('approvalStatus' in existing() && existing().approvalStatus == 'changes_requested') ||
+              ('missingInfoRequest' in existing() && existing().missingInfoRequest != null)
             )
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'preferredName', 'handle', 'photoURL', 'gender',
               'country', 'county', 'city', 'locationType', 'accountType', 'occupation',
-              'joinReason', 'preferredContact', 'businessName', 'businessCategory',
+              'joinReason', 'preferredContact', 'contactPhone', 'businessName', 'businessCategory',
               'businessLocation', 'businessWebsite', 'businessRegNumber',
               'termsAccepted', 'privacyAccepted', 'termsAcceptedAt', 'privacyAcceptedAt',
               'termsVersion', 'privacyVersion', 'accuracyConfirmed', 'accuracyConfirmedAt',
@@ -779,36 +912,6 @@ service cloud.firestore {
               'approvalStatus', 'accountLifecycleStatus', 'registrationReference', 'registrationSubmittedAt',
               'emailVerifiedAt', 'resubmittedAt', 'correctionRequest',
               'referralCodeUsed', 'registrationHistory', 'policyAcceptancesVerifiedAt', 'updatedAt'
-            ])) ||
-          // Tier 2A-AutoActivate: Verified client self-activation ONLY into ACTIVE_REVIEW_PENDING (requires immutable policyAcceptances records, never ACTIVE_VERIFIED, never clearing suspension/correction)
-          (isOwner(userId)
-            && existing().role == 'client'
-            && existing().status == 'active'
-            && request.auth.token.email_verified == true
-            && (!('accountLifecycleStatus' in existing()) || existing().accountLifecycleStatus in ['PENDING_EMAIL', 'PENDING_EMAIL_VERIFICATION', 'PENDING_ADMIN_APPROVAL', 'ACTIVATION_READY', 'APPROVED', 'ACTIVE_REVIEW_PENDING'])
-            && (!('approvalStatus' in existing()) || existing().approvalStatus in ['pending', 'approved'])
-            && incoming().accountLifecycleStatus == 'ACTIVE_REVIEW_PENDING'
-            && incoming().displayName.size() >= 2
-            && incoming().termsAccepted == true
-            && incoming().privacyAccepted == true
-            && ('termsVersion' in incoming()) && incoming().termsVersion.size() >= 1
-            && ('privacyVersion' in incoming()) && incoming().privacyVersion.size() >= 1
-            && ('termsAcceptedAt' in incoming()) && incoming().termsAcceptedAt.size() >= 1
-            && ('privacyAcceptedAt' in incoming()) && incoming().privacyAcceptedAt.size() >= 1
-            && (
-              (exists(/databases/$(database)/documents/policyAcceptances/$(userId + '__TP-GEN-001__' + incoming().termsVersion.replace('[^a-zA-Z0-9_-]', '_')))
-                && exists(/databases/$(database)/documents/policyAcceptances/$(userId + '__TP-GEN-002__' + incoming().privacyVersion.replace('[^a-zA-Z0-9_-]', '_'))))
-              || (('accountLifecycleStatus' in existing()) && existing().accountLifecycleStatus == 'ACTIVE_REVIEW_PENDING')
-            )
-            && (!('emailVerified' in incoming().diff(existing()).affectedKeys()) || incoming().emailVerified == true)
-            && (!('postActivationReviewStatus' in incoming().diff(existing()).affectedKeys()) || incoming().postActivationReviewStatus in ['pending', 'in_review'])
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'accountLifecycleStatus', 'activatedAt', 'workplaceAccessGrantedAt',
-              'emailVerified', 'emailVerifiedAt', 'onboardingComplete', 'onboardingStep',
-              'termsAccepted', 'privacyAccepted', 'termsAcceptedAt', 'privacyAcceptedAt',
-              'termsVersion', 'privacyVersion', 'policyAcceptancesVerifiedAt',
-              'postActivationReviewStatus', 'registrationHistory', 'recoveryMigratedAt',
-              'registrationReference', 'registrationSubmittedAt', 'updatedAt'
             ])) ||
           // Tier 2A-Invite: Atomic verified claim of pending role invite
           (isOwner(userId)
@@ -840,7 +943,12 @@ service cloud.firestore {
         );
 
       match /private/{docId} {
-        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isSuperAdmin());
+        allow get: if isValidId(userId) && isValidId(docId) && (
+          isOwner(userId) ||
+          isSuperAdmin() ||
+          isAdminOrAbove() ||
+          isAssignedStaffForData(get(/databases/$(database)/documents/users/$(userId)).data)
+        );
         allow create, update: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(docId)
@@ -1037,7 +1145,9 @@ service cloud.firestore {
         && incoming().id == notificationId
         && incoming().createdAt == request.time
         && (
-          isAdminOrAbove() || (
+          isAdminOrAbove() ||
+          (isStaffOrAbove() && incoming().targetRole == 'user' && incoming().category in ['system', 'security']) ||
+          (
             isVerifiedUser()
             && incoming().userId == request.auth.uid
             && incoming().targetRole == 'admin'
@@ -1281,14 +1391,22 @@ service cloud.firestore {
     }
 
     match /clientNotes/{noteId} {
-      allow get: if isAdminOrAbove() && isValidId(noteId);
+      allow get: if isValidId(noteId) && (
+        isAdminOrAbove() ||
+        (exists(/databases/$(database)/documents/users/$(existing().clientUid)) &&
+          isAssignedStaffForData(get(/databases/$(database)/documents/users/$(existing().clientUid)).data))
+      );
       allow list: if isAdminOrAbove();
-      allow create: if isAdminOrAbove()
-        && isValidId(noteId)
+      allow create: if isValidId(noteId)
         && isValidClientNote(incoming())
         && incoming().id == noteId
         && incoming().authorUid == request.auth.uid
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && (
+          isAdminOrAbove() ||
+          (exists(/databases/$(database)/documents/users/$(incoming().clientUid)) &&
+            isAssignedStaffForData(get(/databases/$(database)/documents/users/$(incoming().clientUid)).data))
+        );
     }
 
     // Marketplace Assignments (Public read for published/open catalog; Admin/Staff managed)
