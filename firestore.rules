@@ -807,7 +807,8 @@ service cloud.firestore {
             && incoming().status in ['pending', 'active']
             && (!('accountLifecycleStatus' in incoming()) || incoming().accountLifecycleStatus in [
               'pending_activation', 'under_review', 'information_required', 'active', 'rejected', 'REJECTED',
-              'ACTIVE_REVIEW_PENDING', 'ACTIVE_VERIFIED', 'CORRECTION_REQUIRED', 'PENDING_EMAIL'
+              'ACTIVE_REVIEW_PENDING', 'ACTIVE_VERIFIED', 'CORRECTION_REQUIRED', 'PENDING_EMAIL',
+              'ACTIVATION_READY', 'PENDING_ADMIN_APPROVAL', 'PENDING_EMAIL_VERIFICATION'
             ])
             && (
               !('accountLifecycleStatus' in incoming().diff(existing()).affectedKeys()) ||
@@ -1165,15 +1166,18 @@ service cloud.firestore {
           isAdminOrAbove() ||
           (isStaffOrAbove() && incoming().targetRole == 'user' && incoming().category in ['system', 'security']) ||
           (
-            isVerifiedUser()
+            isSignedIn()
             && incoming().userId == request.auth.uid
             && incoming().targetRole == 'admin'
             && incoming().category == 'system'
             && incoming().read == false
-            && notificationId.matches('^ntf_reg_' + request.auth.uid + '_(submitted|verified|resubmitted)$')
+            && (
+              notificationId == ('ntf_reg_' + request.auth.uid + '_submitted') ||
+              (isVerifiedUser() && notificationId.matches('^ntf_reg_' + request.auth.uid + '_(verified|resubmitted)$'))
+            )
           ) ||
           (
-            isVerifiedUser()
+            isSignedIn()
             && notificationId == ('ntf_ref_' + request.auth.uid)
             && incoming().targetRole == 'user'
             && incoming().category == 'system'
@@ -2270,8 +2274,10 @@ service cloud.firestore {
           resource.data.referredUid == request.auth.uid
         )
       );
-      // Keyed by referredUid: strictly ONE referral owner per client, verified active code match, and NO self-referral
-      allow create: if isVerifiedUser()
+      // Keyed by referredUid: strictly ONE referral owner per client, verified active code match, and NO self-referral.
+      // Allows newly registered email/password owners to record initial attribution (stage=REGISTERED, emailVerified=false)
+      // while keeping verification, qualification, and reward strictly non-spoofable.
+      allow create: if isSignedIn()
         && isValidId(referredUid)
         && incoming().id == referredUid
         && incoming().referredUid == referredUid
@@ -2282,6 +2288,7 @@ service cloud.firestore {
         && exists(/databases/$(database)/documents/referralCodes/$(incoming().referralCode))
         && get(/databases/$(database)/documents/referralCodes/$(incoming().referralCode)).data.active == true
         && get(/databases/$(database)/documents/referralCodes/$(incoming().referralCode)).data.ownerUid == incoming().referrerUid
+        && (isAdminOrAbove() || !('emailVerified' in incoming()) || incoming().emailVerified == isVerifiedUser())
         && incoming().adminVerificationStatus == 'pending'
         && incoming().qualificationStatus == 'pending'
         && incoming().rewardStatus == 'not_eligible'
@@ -2296,6 +2303,7 @@ service cloud.firestore {
         && (
           isAdminOrAbove() || (
             existing().referredUid == request.auth.uid
+            && (!('emailVerified' in incoming().diff(existing()).affectedKeys()) || incoming().emailVerified == isVerifiedUser())
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'emailVerified', 'profileCompleted', 'activationStatus',
               'activationVerifiedAtIso', 'stage', 'updatedAt'
@@ -2307,7 +2315,7 @@ service cloud.firestore {
 
     match /referralQualificationRecords/{recordId} {
       allow get, list: if isAdminOrAbove();
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(recordId)
         && incoming().id == recordId
         && incoming().referralId is string && isValidId(incoming().referralId)

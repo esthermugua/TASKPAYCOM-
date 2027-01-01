@@ -456,7 +456,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           await setDoc(userRef, withoutLatestOptional);
         } catch (secondErr) {
           if (!isPermissionDeniedError(secondErr)) throw secondErr;
-          const corePayload: Record<string, unknown> = {
+          const coreWithRef: Record<string, unknown> = {
             uid: user.uid,
             email: email.slice(0, 160),
             displayName: payload.displayName,
@@ -468,6 +468,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               ? {
                   approvalStatus: 'pending',
                   accountLifecycleStatus: 'pending_activation',
+                  ...(cleanRef ? { referralCodeUsed: cleanRef.slice(0, 32) } : {}),
                 }
               : {}),
             tier: 'starter',
@@ -482,14 +483,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             updatedAt: serverTimestamp(),
           };
           try {
-            await setDoc(userRef, corePayload);
+            await setDoc(userRef, coreWithRef);
           } catch (thirdErr) {
-            void reportRegistrationProfileIssue(user, 'profile_create_core', thirdErr);
-            if (isPermissionDeniedError(thirdErr)) {
-              logFirestoreIssue(thirdErr, OperationType.CREATE, `users/${user.uid}`);
-              return 'permission-denied';
+            if (!isPermissionDeniedError(thirdErr) || !cleanRef) {
+              void reportRegistrationProfileIssue(user, 'profile_create_core', thirdErr);
+              if (isPermissionDeniedError(thirdErr)) {
+                logFirestoreIssue(thirdErr, OperationType.CREATE, `users/${user.uid}`);
+                return 'permission-denied';
+              }
+              throw thirdErr;
             }
-            throw thirdErr;
+            const bareCore = { ...coreWithRef };
+            delete bareCore.referralCodeUsed;
+            try {
+              await setDoc(userRef, bareCore);
+            } catch (fourthErr) {
+              void reportRegistrationProfileIssue(user, 'profile_create_core', fourthErr);
+              if (isPermissionDeniedError(fourthErr)) {
+                logFirestoreIssue(fourthErr, OperationType.CREATE, `users/${user.uid}`);
+                return 'permission-denied';
+              }
+              throw fourthErr;
+            }
           }
         }
       }
@@ -521,28 +536,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           event: 'registration',
         }).catch((err) => console.warn('Policy acceptance write skipped:', err));
       }
-      if (isVerified && initialRole === 'client') {
-        void ensureClientReferralCode(user.uid, String(payload.displayName || 'TASKPAY Client')).catch(() => undefined);
-        if (cleanRef) {
-          void recordReferralAttributionOnce({
-            referredUid: user.uid,
-            referredName: String(payload.displayName || 'Client'),
-            referredEmail: email,
-            rawCode: cleanRef,
-            registrationSource: String(payload.registrationMethod || 'unknown'),
-            registeredAtIso: nowIso,
-          })
-            .then((res) => {
-              if (res.recorded || res.alreadyExists || res.fatal) {
+      if (initialRole === 'client' && cleanRef) {
+        void recordReferralAttributionOnce({
+          referredUid: user.uid,
+          referredName: String(payload.displayName || 'Client'),
+          referredEmail: email,
+          rawCode: cleanRef,
+          emailVerified: isVerified,
+          registrationSource: String(payload.registrationMethod || 'unknown'),
+          registeredAtIso: nowIso,
+        })
+          .then((res) => {
+            if (res.recorded || res.alreadyExists || res.fatal) {
+              if (res.fatal && res.error) {
+                console.warn('Referral attribution rejected:', res.error);
+              }
+              if (isVerified || res.recorded || res.alreadyExists) {
                 try {
                   window.localStorage.removeItem('taskpaycom_pending_ref');
                 } catch {
                   // ignore
                 }
               }
-            })
-            .catch((err) => console.warn('Referral attribution skipped:', err));
-        }
+            }
+          })
+          .catch((err) => console.warn('Referral attribution skipped:', err));
+      }
+      if (isVerified && initialRole === 'client') {
+        void ensureClientReferralCode(user.uid, String(payload.displayName || 'TASKPAY Client')).catch((err) =>
+          console.warn('Referral code initialization skipped:', err),
+        );
       }
       if (isVerified && email) {
         void writeAuthLogSafe({
@@ -684,7 +707,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         void ensureClientReferralCode(
           user.uid,
           String(existing.displayName || user.displayName || 'TASKPAY Client'),
-        ).catch(() => undefined);
+        ).catch((err) => console.warn('Referral code sync skipped:', err));
 
         if (candidateRefCode) {
           void recordReferralAttributionOnce({
@@ -692,6 +715,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             referredName: String(existing.displayName || user.displayName || 'Client'),
             referredEmail: email || existing.email || '',
             rawCode: candidateRefCode,
+            emailVerified: true,
             registrationSource: String(existing.registrationMethod || 'unknown'),
             registeredAtIso: existing.registrationSubmittedAt || undefined,
           })

@@ -1193,7 +1193,7 @@ export async function resubmitClientCorrections(params: {
   batch.update(doc(db, 'users', params.client.uid), {
     ...publicPatch,
     approvalStatus: 'pending',
-    accountLifecycleStatus: 'PENDING_ADMIN_APPROVAL',
+    accountLifecycleStatus: 'pending_activation',
     resubmittedAt: nowIso,
     correctionRequest: {
       ...params.client.correctionRequest,

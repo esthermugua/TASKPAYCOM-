@@ -173,23 +173,24 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
       await batch.commit();
 
       let preservePendingRef = false;
-      if (firebaseUser.emailVerified) {
-        if (cleanRef) {
-          const attrRes = await recordReferralAttributionOnce({
-            referredUid: firebaseUser.uid,
-            referredName: cleanName,
-            referredEmail: userEmail,
-            rawCode: cleanRef,
-            registrationSource: String(profile?.registrationMethod || 'unknown'),
-            registeredAtIso: profile?.registrationSubmittedAt || nowIso,
-          }).catch(() => ({ recorded: false, alreadyExists: false, fatal: false }));
-          if (!attrRes.recorded && !attrRes.alreadyExists && !attrRes.fatal) {
-            preservePendingRef = true;
-          }
+      if (cleanRef) {
+        const attrRes = await recordReferralAttributionOnce({
+          referredUid: firebaseUser.uid,
+          referredName: cleanName,
+          referredEmail: userEmail,
+          rawCode: cleanRef,
+          emailVerified: Boolean(firebaseUser.emailVerified),
+          registrationSource: String(profile?.registrationMethod || 'unknown'),
+          registeredAtIso: profile?.registrationSubmittedAt || nowIso,
+        }).catch(() => ({ recorded: false, alreadyExists: false, fatal: false }));
+        if (!attrRes.recorded && !attrRes.alreadyExists && !attrRes.fatal) {
+          preservePendingRef = true;
         }
-        await advanceReferralProfileCompleted(firebaseUser.uid).catch(() => undefined);
-      } else if (cleanRef) {
-        preservePendingRef = true;
+      }
+      if (firebaseUser.emailVerified) {
+        await advanceReferralProfileCompleted(firebaseUser.uid).catch((err) =>
+          console.warn('Referral profile completion update skipped:', err),
+        );
       }
 
       void emitAdminRegistrationAlert({

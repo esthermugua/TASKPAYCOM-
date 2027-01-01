@@ -19,9 +19,16 @@ service firebase.storage {
       return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
 
+    function tokenEmailLower() {
+      return (('email' in request.auth.token) && request.auth.token.email is string)
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
     // Bound strictly to the active TASKPAY.COM Firestore database
     function isSuperAdmin() {
       return isSignedIn() && (
+        tokenEmailLower() == 'tderiv35@gmail.com' ||
         (
           firestore.exists(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/admins/$(request.auth.uid)) &&
           firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/admins/$(request.auth.uid)).data.role == 'super_admin'
@@ -33,8 +40,24 @@ service firebase.storage {
       );
     }
 
-    function isAdminOrStaff() {
+    function isAdminOrAbove() {
       return isSuperAdmin() || (
+        isSignedIn() && (
+          (
+            firestore.exists(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/admins/$(request.auth.uid)) &&
+            (!('role' in firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/admins/$(request.auth.uid)).data) ||
+              firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/admins/$(request.auth.uid)).data.role in ['admin', 'super_admin'])
+          ) || (
+            firestore.exists(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)) &&
+            firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)).data.role in ['admin', 'super_admin'] &&
+            firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)).data.status == 'active'
+          )
+        )
+      );
+    }
+
+    function isAdminOrStaff() {
+      return isAdminOrAbove() || (
         isSignedIn() &&
         firestore.exists(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)) &&
         firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)).data.role in ['staff', 'admin', 'super_admin'] &&
@@ -64,6 +87,18 @@ service firebase.storage {
       return request.resource.size > 0
         && request.resource.size <= 2 * 1024 * 1024
         && request.resource.contentType.matches('^(image/png|image/jpeg|image/webp|image/svg\\+xml)$');
+    }
+
+    function isAllowedBrandMedia() {
+      return request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('^(image/png|image/jpeg|image/webp|image/svg\\+xml|image/x-icon|image/vnd\\.microsoft\\.icon)$');
+    }
+
+    function isAllowedCampaignVideo() {
+      return request.resource.size > 0
+        && request.resource.size <= 100 * 1024 * 1024
+        && request.resource.contentType.matches('^video/[a-zA-Z0-9.+\\-]+$');
     }
 
     // Client profile images (private to owner and authorized admin/staff)
@@ -106,6 +141,20 @@ service firebase.storage {
       allow read: if true;
       allow write: if isSuperAdmin() && isValidId(platformId) && isAllowedPartnerLogo();
       allow delete: if isSuperAdmin();
+    }
+
+    // Platform Brand Media (Public read; Super Admin upload/replace/delete)
+    match /brandMedia/{fileName} {
+      allow read: if true;
+      allow write: if isSuperAdmin() && isAllowedBrandMedia();
+      allow delete: if isSuperAdmin();
+    }
+
+    // Sponsored Campaign Videos (Public playback read; Staff/Admin upload; Admin delete)
+    match /campaignVideos/{fileName} {
+      allow read: if true;
+      allow write: if isAdminOrStaff() && isAllowedCampaignVideo();
+      allow delete: if isAdminOrAbove();
     }
   }
 }

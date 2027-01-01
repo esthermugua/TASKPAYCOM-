@@ -395,7 +395,16 @@ export function ClientProfileView({
       ]) {
         try {
           const listing = await listAll(ref(storage, folder.path));
-          for (const item of listing.items) {
+          const allItems = [...listing.items];
+          for (const prefixRef of listing.prefixes) {
+            try {
+              const sub = await listAll(prefixRef);
+              allItems.push(...sub.items);
+            } catch {
+              // Skip unreadable subfolder without aborting other files
+            }
+          }
+          for (const item of allItems) {
             const [meta, url] = await Promise.all([getMetadata(item), getDownloadURL(item)]);
             collected.push({
               name: item.name,

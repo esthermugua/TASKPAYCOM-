@@ -195,15 +195,19 @@ export async function recordReferralAttributionOnce(params: {
   referredName: string;
   referredEmail: string;
   rawCode: string;
+  emailVerified?: boolean;
   registrationSource?: string;
   registeredAtIso?: string;
   skipNotification?: boolean;
-}): Promise<{ recorded: boolean; alreadyExists?: boolean; error?: string; fatal?: boolean }> {
+}): Promise<{ recorded: boolean; alreadyExists?: boolean; upgraded?: boolean; error?: string; fatal?: boolean }> {
   const code = normalizeReferralCode(params.rawCode);
   if (!code) return { recorded: false, fatal: true };
   if (code.length < 4) {
     return { recorded: false, error: 'Referral code format is invalid.', fatal: true };
   }
+
+  const isEmailVerified = params.emailVerified !== false;
+  const initialStage = isEmailVerified ? 'EMAIL_VERIFIED' : 'REGISTERED';
 
   const [progSettings, memSettings] = await Promise.all([
     loadReferralSettings(),
@@ -220,6 +224,7 @@ export async function recordReferralAttributionOnce(params: {
   let txOutcome: {
     recorded: boolean;
     alreadyExists?: boolean;
+    upgraded?: boolean;
     error?: string;
     fatal?: boolean;
     ownerUid?: string;
@@ -234,7 +239,16 @@ export async function recordReferralAttributionOnce(params: {
       ]);
 
       if (alreadySnap.exists()) {
-        // Strictly immutable attribution — never overwrite referral owner
+        // Strictly immutable attribution owner — only advance email verification state when verified.
+        const existingData = alreadySnap.data() as Partial<ClientReferralRecord>;
+        if (isEmailVerified && existingData.emailVerified !== true) {
+          tx.update(refDocRef, {
+            emailVerified: true,
+            ...(existingData.stage === 'REGISTERED' ? { stage: 'EMAIL_VERIFIED' } : {}),
+            updatedAt: serverTimestamp(),
+          });
+          return { recorded: false, alreadyExists: true, upgraded: true };
+        }
         return { recorded: false, alreadyExists: true };
       }
       if (!codeSnap.exists()) {
@@ -257,8 +271,8 @@ export async function recordReferralAttributionOnce(params: {
         referredUid: params.referredUid,
         referredName: params.referredName.slice(0, 120),
         referredEmail: params.referredEmail.slice(0, 160),
-        stage: 'EMAIL_VERIFIED',
-        emailVerified: true,
+        stage: initialStage,
+        emailVerified: isEmailVerified,
         profileCompleted: false,
         activationStatus: memSettings.activationRequired ? 'required_pending' : 'waived_off',
         adminVerificationStatus: 'pending',
@@ -283,6 +297,7 @@ export async function recordReferralAttributionOnce(params: {
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unable to record referral attribution.';
+    console.warn(`Referral attribution failed for ${params.referredUid} (code=${code}):`, message);
     return { recorded: false, error: message, fatal: false };
   }
 
@@ -290,6 +305,7 @@ export async function recordReferralAttributionOnce(params: {
     return {
       recorded: false,
       alreadyExists: txOutcome.alreadyExists,
+      upgraded: txOutcome.upgraded,
       error: txOutcome.error,
       fatal: txOutcome.fatal,
     };
@@ -300,12 +316,14 @@ export async function recordReferralAttributionOnce(params: {
     id: rqrId,
     referralId: params.referredUid,
     referralRef,
-    stage: 'EMAIL_VERIFIED',
+    stage: initialStage,
     detail: `Referral attributed from ${code} (${txOutcome.ownerName || 'Client'}).`,
     actorEmail: params.referredEmail.slice(0, 160),
     createdAtIso: nowIso,
     createdAt: serverTimestamp(),
-  }).catch(() => undefined);
+  }).catch((err: unknown) => {
+    console.warn(`Referral qualification record write skipped for ${params.referredUid}:`, err);
+  });
 
   if (!params.skipNotification) {
     // Deterministic notification ID matches firestore.rules scoped referral alert rule
@@ -321,7 +339,9 @@ export async function recordReferralAttributionOnce(params: {
       read: false,
       createdBy: 'referral_system',
       createdAt: serverTimestamp(),
-    }).catch(() => undefined);
+    }).catch((err: unknown) => {
+      console.warn(`Referral notification write skipped for ${params.referredUid}:`, err);
+    });
   }
 
   return { recorded: true };
