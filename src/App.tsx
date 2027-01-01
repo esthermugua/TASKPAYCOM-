@@ -100,6 +100,7 @@ function AppInner() {
     isSuperAdmin,
     isAdmin,
     isStaff,
+    profileLoading,
     authError,
     refreshAccount,
     signOut,
@@ -690,10 +691,11 @@ function AppInner() {
               <div className="flex flex-col sm:flex-row gap-3 pt-1">
                 <button
                   type="button"
+                  disabled={profileLoading}
                   onClick={() => void refreshAccount()}
-                  className="cta-emerald-glow flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#050A12] bg-[#00D98B] hover:bg-[#0BE897] rounded-xl cursor-pointer"
+                  className="cta-emerald-glow flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#050A12] bg-[#00D98B] hover:bg-[#0BE897] disabled:opacity-60 disabled:cursor-wait rounded-xl cursor-pointer"
                 >
-                  Retry Account Sync
+                  {profileLoading ? 'Retrying Sync...' : 'Retry Account Sync'}
                 </button>
                 <button
                   type="button"

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, useCallback, type ReactNode } from 'react';
 import {
   confirmPasswordReset,
   createUserWithEmailAndPassword,
@@ -24,8 +24,10 @@ import {
   setDoc,
   updateDoc,
   writeBatch,
+  type DocumentSnapshot,
 } from 'firebase/firestore';
-import { auth, db, gmailProvider, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
+import { auth, db, gmailProvider, googleProvider, OperationType } from '../lib/firebase';
+import { ACTIVE_FIREBASE_PROJECT_ID, ACTIVE_FIRESTORE_DATABASE_ID } from '../config/firebaseEnv';
 import { clearAllMailboxSessions } from '../lib/gmailVault';
 import {
   BRAND,
@@ -69,6 +71,7 @@ interface AuthContextValue {
   isStaff: boolean;
   hasPermission: (perm: string) => boolean;
   signingIn: boolean;
+  profileLoading: boolean;
   authError: string | null;
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
@@ -139,11 +142,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [privateProfile, setPrivateProfile] = useState<UserPrivateProfile | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [profileLoading, setProfileLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   // In-memory only: NEVER persist OAuth access tokens to localStorage/sessionStorage
   const [gmailAccessToken, setGmailAccessToken] = useState<string | null>(null);
   const [gmailConnecting, setGmailConnecting] = useState(false);
   const [gmailError, setGmailError] = useState<string | null>(null);
+  const profileUnsubRef = useRef<(() => void) | null>(null);
+  const sessionSeqRef = useRef(0);
+  const latestKnownProfileRef = useRef<UserProfile | null>(null);
 
   const loadPrivateProfile = useCallback(async (uid: string) => {
     try {
@@ -155,245 +162,335 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const syncUserAccount = useCallback(async (user: FirebaseUser) => {
-    if (!auth.currentUser || auth.currentUser.uid !== user.uid) {
-      return;
-    }
-    const email = (user.email || '').trim().toLowerCase();
-    const isVerified = user.emailVerified === true;
-    // Skip Firestore writes until email is verified (rules enforce isVerifiedUser())
-    if (!isVerified) {
-      return;
-    }
-    // Ensure the ID token JWT reflects email_verified: true before Firestore rules evaluate it
+  const logFirestoreIssue = useCallback((error: unknown, operationType: OperationType, path: string) => {
+    const errInfo = {
+      error: error instanceof Error ? error.message : String(error),
+      operationType,
+      path,
+      projectId: ACTIVE_FIREBASE_PROJECT_ID,
+      databaseId: ACTIVE_FIRESTORE_DATABASE_ID,
+      authInfo: {
+        userId: auth.currentUser?.uid,
+        email: auth.currentUser?.email,
+        emailVerified: auth.currentUser?.emailVerified,
+        isAnonymous: auth.currentUser?.isAnonymous,
+        tenantId: auth.currentUser?.tenantId,
+        providerInfo:
+          auth.currentUser?.providerData?.map((provider) => ({
+            providerId: provider.providerId,
+            email: provider.email,
+          })) || [],
+      },
+    };
+    console.error('Firestore Error:', JSON.stringify(errInfo));
+  }, []);
+
+  const isPermissionDeniedError = (err: unknown): boolean => {
+    if (!err || typeof err !== 'object') return false;
+    const code = (err as { code?: string }).code || '';
+    const msg = (err as { message?: string }).message || '';
+    return code === 'permission-denied' || msg.includes('Missing or insufficient permissions');
+  };
+
+  const isOfflineOrTransientError = (err: unknown): boolean => {
+    if (!err || typeof err !== 'object') return false;
+    const code = (err as { code?: string }).code || '';
+    const msg = ((err as { message?: string }).message || '').toLowerCase();
+    return (
+      code === 'unavailable' ||
+      code === 'deadline-exceeded' ||
+      msg.includes('client is offline') ||
+      msg.includes('failed to get document because the client is offline') ||
+      msg.includes('network')
+    );
+  };
+
+  const formatProfilePermissionError = (uid: string): string =>
+    `Database permission denied for your user profile (users/${uid}) on project ${ACTIVE_FIREBASE_PROJECT_ID} (database: ${ACTIVE_FIRESTORE_DATABASE_ID}). Ensure the latest firestore.rules are deployed to this database and Vercel VITE_FIREBASE_* variables match.`;
+
+  const ensureValidIdToken = useCallback(async (user: FirebaseUser, forceRefresh = false) => {
     try {
+      if (forceRefresh) {
+        await user.getIdToken(true);
+        return;
+      }
       const tokenResult = await user.getIdTokenResult();
-      if (tokenResult.claims.email_verified !== true) {
+      if (user.emailVerified && tokenResult.claims.email_verified !== true) {
         await user.getIdToken(true);
       }
     } catch {
-      // Proceed with current token; Firestore error handling below will surface any denial
+      // Proceed with cached token; Firestore read/write error handling will surface any denial
     }
-    const isBootstrappedOwner =
-      isVerified &&
-      Boolean(BRAND.bootstrappedSuperAdminEmail) &&
-      email === BRAND.bootstrappedSuperAdminEmail;
-    const userRef = doc(db, 'users', user.uid);
+  }, []);
 
-    let pendingInvite: RoleInvite | null = null;
-    if (isVerified && email) {
-      try {
-        const inviteId = emailToInviteId(email);
-        const inviteSnap = await getDoc(doc(db, 'roleInvites', inviteId));
-        if (inviteSnap.exists()) {
-          const data = inviteSnap.data() as RoleInvite;
-          if (data.status === 'pending' && data.email.toLowerCase() === email) {
-            pendingInvite = data;
-          }
-        }
-      } catch {
-        pendingInvite = null;
-      }
-    }
+  const createMissingProfileSafely = useCallback(
+    async (user: FirebaseUser): Promise<'created' | 'exists' | 'permission-denied'> => {
+      const email = (user.email || '').trim().toLowerCase();
+      const isVerified = user.emailVerified === true;
+      const isBootstrappedOwner =
+        isVerified &&
+        Boolean(BRAND.bootstrappedSuperAdminEmail) &&
+        email === BRAND.bootstrappedSuperAdminEmail;
+      const userRef = doc(db, 'users', user.uid);
 
-    let currentOp: OperationType = OperationType.GET;
-    const isPermissionDenied = (err: unknown): boolean => {
-      if (!err || typeof err !== 'object') return false;
-      const code = (err as { code?: string }).code || '';
-      const msg = (err as { message?: string }).message || '';
-      return code === 'permission-denied' || msg.includes('Missing or insufficient permissions');
-    };
-
-    try {
-      const snap = await getDoc(userRef);
-
-      if (!snap.exists()) {
-        currentOp = OperationType.CREATE;
-        const initialRole: UserRole = isBootstrappedOwner
-          ? 'super_admin'
-          : pendingInvite
-            ? pendingInvite.role
-            : 'client';
-        const initialDepartment = isBootstrappedOwner
-          ? 'Executive Operations'
-          : pendingInvite?.department || '';
-        const initialPosition = isBootstrappedOwner
-          ? 'Platform Owner'
-          : pendingInvite?.position || '';
-        const initialPermissions = isBootstrappedOwner
-          ? DEFAULT_ROLE_PERMISSIONS.super_admin
-          : pendingInvite?.permissions || [];
-
-        let savedDraft: {
-          fullName?: string;
-          username?: string;
-          country?: string;
-          acceptedTerms?: boolean;
-          referralCode?: string;
-        } | null = null;
+      let pendingInvite: RoleInvite | null = null;
+      if (isVerified && email) {
         try {
-          const rawDraft = window.localStorage.getItem(`taskpaycom_reg_draft_${user.uid}`);
-          if (rawDraft) {
-            savedDraft = JSON.parse(rawDraft) as {
-              fullName?: string;
-              username?: string;
-              country?: string;
-              acceptedTerms?: boolean;
-              referralCode?: string;
-            };
+          const inviteId = emailToInviteId(email);
+          const inviteSnap = await getDoc(doc(db, 'roleInvites', inviteId));
+          if (inviteSnap.exists()) {
+            const data = inviteSnap.data() as RoleInvite;
+            if (data.status === 'pending' && data.email.toLowerCase() === email) {
+              pendingInvite = data;
+            }
           }
         } catch {
-          savedDraft = null;
+          pendingInvite = null;
         }
+      }
 
-        const payload: Record<string, unknown> = {
-          uid: user.uid,
-          email: email.slice(0, 160),
-          displayName: (savedDraft?.fullName || user.displayName || email.split('@')[0] || 'Client').slice(0, 100),
-          // Do not copy an unreserved draft username onto users/{uid} before OnboardingFlow atomically reserves usernames/{handle}
-          handle: '',
-          photoURL: (user.photoURL || '').slice(0, 500),
-          role: initialRole,
-          department: initialDepartment.slice(0, 80),
-          position: initialPosition.slice(0, 80),
-          permissions: initialPermissions,
-          status: initialRole === 'client' ? 'pending' : 'active',
-          emailVerified: isVerified,
-          onboardingComplete: initialRole !== 'client',
-          ...(initialRole === 'client'
-            ? {
-                approvalStatus: 'pending',
-                accountLifecycleStatus: 'pending_activation',
-              }
-            : {}),
-          tier: 'starter',
-          currency: 'USD',
-          country: (savedDraft?.country || '').slice(0, 80),
-          walletBalance: 0,
-          pendingBalance: 0,
-          totalEarned: 0,
-          totalWithdrawn: 0,
-          videosWatchedToday: 0,
-          lastWatchDate: todayDateKey(),
-          registrationMethod: user.providerData.some((p) => p.providerId === 'google.com')
-            ? 'google'
-            : user.providerData.some((p) => p.providerId === 'password')
-              ? 'password'
-              : 'unknown',
-          lastLoginAt: serverTimestamp(),
-          createdAt: serverTimestamp(),
+      const initialRole: UserRole = isBootstrappedOwner
+        ? 'super_admin'
+        : pendingInvite
+          ? pendingInvite.role
+          : 'client';
+      const initialDepartment = isBootstrappedOwner
+        ? 'Executive Operations'
+        : pendingInvite?.department || '';
+      const initialPosition = isBootstrappedOwner
+        ? 'Platform Owner'
+        : pendingInvite?.position || '';
+      const initialPermissions = isBootstrappedOwner
+        ? DEFAULT_ROLE_PERMISSIONS.super_admin
+        : pendingInvite?.permissions || [];
+
+      let savedDraft: {
+        fullName?: string;
+        username?: string;
+        country?: string;
+        acceptedTerms?: boolean;
+        referralCode?: string;
+      } | null = null;
+      try {
+        const rawDraft = window.localStorage.getItem(`taskpaycom_reg_draft_${user.uid}`);
+        if (rawDraft) {
+          savedDraft = JSON.parse(rawDraft) as {
+            fullName?: string;
+            username?: string;
+            country?: string;
+            acceptedTerms?: boolean;
+            referralCode?: string;
+          };
+        }
+      } catch {
+        savedDraft = null;
+      }
+
+      const payload: Record<string, unknown> = {
+        uid: user.uid,
+        email: email.slice(0, 160),
+        displayName: (savedDraft?.fullName || user.displayName || email.split('@')[0] || 'Client').slice(0, 100),
+        // Do not copy an unreserved draft username onto users/{uid} before OnboardingFlow atomically reserves usernames/{handle}
+        handle: '',
+        photoURL: (user.photoURL || '').slice(0, 500),
+        role: initialRole,
+        department: initialDepartment.slice(0, 80),
+        position: initialPosition.slice(0, 80),
+        permissions: initialPermissions,
+        status: initialRole === 'client' ? 'pending' : 'active',
+        emailVerified: isVerified,
+        onboardingComplete: initialRole !== 'client',
+        ...(initialRole === 'client'
+          ? {
+              approvalStatus: 'pending',
+              accountLifecycleStatus: 'pending_activation',
+            }
+          : {}),
+        tier: 'starter',
+        currency: 'USD',
+        country: (savedDraft?.country || '').slice(0, 80),
+        walletBalance: 0,
+        pendingBalance: 0,
+        totalEarned: 0,
+        totalWithdrawn: 0,
+        videosWatchedToday: 0,
+        lastWatchDate: todayDateKey(),
+        registrationMethod: user.providerData.some((p) => p.providerId === 'google.com')
+          ? 'google'
+          : user.providerData.some((p) => p.providerId === 'password')
+            ? 'password'
+            : 'unknown',
+        lastLoginAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      // Final server existence check immediately prior to create to prevent overwriting an existing profile
+      try {
+        const doubleCheck = await getDocFromServer(userRef);
+        if (doubleCheck.exists()) {
+          return 'exists';
+        }
+      } catch (checkErr) {
+        if (isPermissionDeniedError(checkErr)) {
+          logFirestoreIssue(checkErr, OperationType.GET, `users/${user.uid}`);
+          return 'permission-denied';
+        }
+        throw checkErr;
+      }
+
+      if (pendingInvite) {
+        payload.lastInviteId = pendingInvite.id;
+        const batch = writeBatch(db);
+        batch.set(userRef, payload);
+        batch.update(doc(db, 'roleInvites', pendingInvite.id), {
+          status: 'claimed',
+          claimedByUid: user.uid,
           updatedAt: serverTimestamp(),
-        };
-
-        if (pendingInvite) {
-          payload.lastInviteId = pendingInvite.id;
-          const batch = writeBatch(db);
-          batch.set(userRef, payload);
-          batch.update(doc(db, 'roleInvites', pendingInvite.id), {
-            status: 'claimed',
-            claimedByUid: user.uid,
-            updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+        if (isVerified && email) {
+          void writeAuthLogSafe({
+            uid: user.uid,
+            email,
+            role: initialRole,
+            event: 'invite_claimed',
+            detail: `Account created and claimed ${initialRole} invite for ${initialDepartment}.`,
           });
-          await batch.commit();
-          if (isVerified && email) {
-            void writeAuthLogSafe({
-              uid: user.uid,
-              email,
-              role: initialRole,
-              event: 'invite_claimed',
-              detail: `Account created and claimed ${initialRole} invite for ${initialDepartment}.`,
-            });
-          }
-        } else {
+        }
+        return 'created';
+      }
+
+      try {
+        await setDoc(userRef, payload);
+      } catch (createErr) {
+        if (!isPermissionDeniedError(createErr)) throw createErr;
+        // Fallback for older deployed Firestore rules that omit later optional user fields
+        const withoutLatestOptional: Record<string, unknown> = { ...payload };
+        delete withoutLatestOptional.registrationMethod;
+        try {
+          await setDoc(userRef, withoutLatestOptional);
+        } catch (secondErr) {
+          if (!isPermissionDeniedError(secondErr)) throw secondErr;
+          const corePayload: Record<string, unknown> = {
+            uid: user.uid,
+            email: email.slice(0, 160),
+            displayName: payload.displayName,
+            role: initialRole,
+            status: initialRole === 'client' ? 'pending' : 'active',
+            onboardingComplete: initialRole !== 'client',
+            ...(initialRole === 'client'
+              ? {
+                  approvalStatus: 'pending',
+                  accountLifecycleStatus: 'pending_activation',
+                }
+              : {}),
+            tier: 'starter',
+            currency: 'USD',
+            walletBalance: 0,
+            pendingBalance: 0,
+            totalEarned: 0,
+            totalWithdrawn: 0,
+            videosWatchedToday: 0,
+            lastWatchDate: todayDateKey(),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
           try {
-            await setDoc(userRef, payload);
-          } catch (createErr) {
-            if (!isPermissionDenied(createErr)) throw createErr;
-            // Fallback for older deployed Firestore rules that omit later optional user fields
-            const withoutLatestOptional: Record<string, unknown> = { ...payload };
-            delete withoutLatestOptional.registrationMethod;
-            try {
-              await setDoc(userRef, withoutLatestOptional);
-            } catch (secondErr) {
-              if (!isPermissionDenied(secondErr)) throw secondErr;
-              const corePayload: Record<string, unknown> = {
-                uid: user.uid,
-                email: email.slice(0, 160),
-                displayName: payload.displayName,
-                role: initialRole,
-                status: initialRole === 'client' ? 'pending' : 'active',
-                onboardingComplete: initialRole !== 'client',
-                ...(initialRole === 'client'
-                  ? {
-                      approvalStatus: 'pending',
-                      accountLifecycleStatus: 'pending_activation',
-                    }
-                  : {}),
-                tier: 'starter',
-                currency: 'USD',
-                walletBalance: 0,
-                pendingBalance: 0,
-                totalEarned: 0,
-                totalWithdrawn: 0,
-                videosWatchedToday: 0,
-                lastWatchDate: todayDateKey(),
-                createdAt: serverTimestamp(),
-                updatedAt: serverTimestamp(),
-              };
-              await setDoc(userRef, corePayload);
+            await setDoc(userRef, corePayload);
+          } catch (thirdErr) {
+            if (isPermissionDeniedError(thirdErr)) {
+              logFirestoreIssue(thirdErr, OperationType.CREATE, `users/${user.uid}`);
+              return 'permission-denied';
             }
-          }
-          if (isVerified && initialRole === 'client' && savedDraft?.acceptedTerms) {
-            void recordPolicyAcceptances({
-              userId: user.uid,
-              clientName: String(payload.displayName || 'Client'),
-              policies: REGISTRATION_REQUIRED_POLICIES,
-              event: 'registration',
-            }).catch((err) => console.warn('Policy acceptance write skipped:', err));
-          }
-          if (isVerified && initialRole === 'client') {
-            void ensureClientReferralCode(user.uid, String(payload.displayName || 'TASKPAY Client')).catch(() => undefined);
-            let pendingRef = savedDraft?.referralCode || '';
-            if (!pendingRef) {
-              try {
-                pendingRef = window.localStorage.getItem('taskpaycom_pending_ref') || '';
-              } catch {
-                pendingRef = '';
-              }
-            }
-            const cleanRef = normalizeReferralCode(pendingRef);
-            if (cleanRef) {
-              void recordReferralAttributionOnce({
-                referredUid: user.uid,
-                referredName: String(payload.displayName || 'Client'),
-                referredEmail: email,
-                rawCode: cleanRef,
-              })
-                .then(() => {
-                  try {
-                    window.localStorage.removeItem('taskpaycom_pending_ref');
-                  } catch {
-                    // ignore
-                  }
-                })
-                .catch((err) => console.warn('Referral attribution skipped:', err));
-            }
-          }
-          if (isVerified && email) {
-            void writeAuthLogSafe({
-              uid: user.uid,
-              email,
-              role: initialRole,
-              event: 'account_created',
-              detail: `New ${initialRole} account registered via unified login portal.`,
-            });
+            throw thirdErr;
           }
         }
-      } else {
-        currentOp = OperationType.UPDATE;
-        const existing = snap.data() as UserProfile;
+      }
 
-        if (pendingInvite) {
+      if (isVerified && initialRole === 'client' && savedDraft?.acceptedTerms) {
+        void recordPolicyAcceptances({
+          userId: user.uid,
+          clientName: String(payload.displayName || 'Client'),
+          policies: REGISTRATION_REQUIRED_POLICIES,
+          event: 'registration',
+        }).catch((err) => console.warn('Policy acceptance write skipped:', err));
+      }
+      if (isVerified && initialRole === 'client') {
+        void ensureClientReferralCode(user.uid, String(payload.displayName || 'TASKPAY Client')).catch(() => undefined);
+        let pendingRef = savedDraft?.referralCode || '';
+        if (!pendingRef) {
+          try {
+            pendingRef = window.localStorage.getItem('taskpaycom_pending_ref') || '';
+          } catch {
+            pendingRef = '';
+          }
+        }
+        const cleanRef = normalizeReferralCode(pendingRef);
+        if (cleanRef) {
+          void recordReferralAttributionOnce({
+            referredUid: user.uid,
+            referredName: String(payload.displayName || 'Client'),
+            referredEmail: email,
+            rawCode: cleanRef,
+          })
+            .then(() => {
+              try {
+                window.localStorage.removeItem('taskpaycom_pending_ref');
+              } catch {
+                // ignore
+              }
+            })
+            .catch((err) => console.warn('Referral attribution skipped:', err));
+        }
+      }
+      if (isVerified && email) {
+        void writeAuthLogSafe({
+          uid: user.uid,
+          email,
+          role: initialRole,
+          event: 'account_created',
+          detail: `New ${initialRole} account registered via unified login portal.`,
+        });
+      }
+      return 'created';
+    },
+    [logFirestoreIssue],
+  );
+
+  // Best-effort metadata sync for an already-existing profile.
+  // NEVER throws or blocks profile reading when metadata updates are denied by rules.
+  const syncExistingProfileMetadataBestEffort = useCallback(
+    async (user: FirebaseUser, existing: UserProfile) => {
+      if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
+      const email = (user.email || '').trim().toLowerCase();
+      const isVerified = user.emailVerified === true;
+      if (!isVerified) return;
+
+      const isBootstrappedOwner =
+        isVerified &&
+        Boolean(BRAND.bootstrappedSuperAdminEmail) &&
+        email === BRAND.bootstrappedSuperAdminEmail;
+      const userRef = doc(db, 'users', user.uid);
+
+      let pendingInvite: RoleInvite | null = null;
+      if (email) {
+        try {
+          const inviteId = emailToInviteId(email);
+          const inviteSnap = await getDoc(doc(db, 'roleInvites', inviteId));
+          if (inviteSnap.exists()) {
+            const data = inviteSnap.data() as RoleInvite;
+            if (data.status === 'pending' && data.email.toLowerCase() === email) {
+              pendingInvite = data;
+            }
+          }
+        } catch {
+          pendingInvite = null;
+        }
+      }
+
+      if (pendingInvite) {
+        try {
           const batch = writeBatch(db);
           batch.update(userRef, {
             role: pendingInvite.role,
@@ -418,143 +515,75 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             event: 'invite_claimed',
             detail: `Existing account upgraded to ${pendingInvite.role} (${pendingInvite.department}).`,
           });
-        } else {
-          const updates: Record<string, unknown> = {
-            emailVerified: isVerified,
-            lastLoginAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          };
-          if (email && existing.email !== email) {
-            updates.email = email.slice(0, 160);
-          }
-          if (isBootstrappedOwner && existing.role !== 'super_admin') {
-            updates.role = 'super_admin';
-            updates.department = 'Executive Operations';
-            updates.position = 'Platform Owner';
-            updates.permissions = DEFAULT_ROLE_PERMISSIONS.super_admin;
-          }
-          try {
-            await updateDoc(userRef, updates);
-          } catch (updateErr) {
-            if (!isPermissionDenied(updateErr) || isBootstrappedOwner) throw updateErr;
-            // Fallback for older deployed Firestore rules restricting affectedKeys on login timestamp update
-            try {
-              await updateDoc(userRef, { updatedAt: serverTimestamp() });
-            } catch (fallbackErr) {
-              if (!isPermissionDenied(fallbackErr)) throw fallbackErr;
-              console.warn(
-                `Login timestamp update skipped for users/${user.uid}: deployed Firestore rules denied the metadata update.`,
-              );
-            }
-          }
-
-          const effectiveRole: UserRole = isBootstrappedOwner ? 'super_admin' : existing.role;
-          if (isVerified && email) {
-            const blocked = existing.status !== 'active';
-            void writeAuthLogSafe({
-              uid: user.uid,
-              email,
-              role: effectiveRole,
-              event: blocked ? 'access_blocked' : 'login',
-              detail: blocked
-                ? `Access blocked: account status is ${existing.status}.`
-                : `Signed in and routed to ${effectiveRole} workplace.`,
-            });
-          }
+        } catch (inviteErr) {
+          logFirestoreIssue(inviteErr, OperationType.UPDATE, `users/${user.uid}`);
         }
-      }
-    } catch (error) {
-      handleFirestoreError(error, currentOp, `users/${user.uid}`);
-    }
-  }, []);
-
-  useEffect(() => {
-    let profileUnsub: (() => void) | null = null;
-
-    const authUnsub = onAuthStateChanged(auth, async (user) => {
-      if (profileUnsub) {
-        profileUnsub();
-        profileUnsub = null;
-      }
-
-      if (!user) {
-        setFirebaseUser(null);
-        setProfile(null);
-        setPrivateProfile(null);
-        setGmailAccessToken(null);
-        setGmailError(null);
-        clearAllMailboxSessions();
-        setAuthReady(true);
         return;
       }
 
-      try {
-        const wasVerified = user.emailVerified;
-        await user.reload();
-        if (!wasVerified && user.emailVerified) {
-          await user.getIdToken(true);
-        }
-      } catch {
-        // Offline or transient reload error — continue with cached auth state
+      const updates: Record<string, unknown> = {
+        emailVerified: isVerified,
+        lastLoginAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      if (email && existing.email !== email) {
+        updates.email = email.slice(0, 160);
       }
-
-      setFirebaseUser(user);
-      if (!user.emailVerified) {
-        setProfile(null);
-        setPrivateProfile(null);
-        setAuthReady(true);
-        return;
+      if (isBootstrappedOwner && existing.role !== 'super_admin') {
+        updates.role = 'super_admin';
+        updates.department = 'Executive Operations';
+        updates.position = 'Platform Owner';
+        updates.permissions = DEFAULT_ROLE_PERMISSIONS.super_admin;
       }
 
       try {
-        await syncUserAccount(user);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes('Missing or insufficient permissions')) {
-          setAuthError(
-            'Database permission denied for your user profile (users/' +
-              user.uid +
-              '). Ensure Firestore security rules are deployed to the configured database.',
-          );
-        } else {
-          setAuthError('Unable to synchronize your account profile right now. Please try signing in again.');
+        await updateDoc(userRef, updates);
+      } catch (updateErr) {
+        if (!isPermissionDeniedError(updateErr)) {
+          logFirestoreIssue(updateErr, OperationType.UPDATE, `users/${user.uid}`);
+          return;
         }
-        setAuthReady(true);
-        return;
-      }
-
-      const userRef = doc(db, 'users', user.uid);
-      let latestKnownProfile: UserProfile | null = null;
-      try {
-        const serverSnap = await getDocFromServer(userRef);
-        if (serverSnap.exists()) {
-          const data = serverSnap.data() as UserProfile;
-          if (data.uid === user.uid) {
-            latestKnownProfile = data;
-            setProfile(data);
-            setAuthError(null);
-          } else {
-            setAuthError(`Account profile UID mismatch at users/${user.uid}.`);
-          }
-        }
-      } catch {
         try {
-          const fallbackSnap = await getDoc(userRef);
-          if (fallbackSnap.exists()) {
-            const data = fallbackSnap.data() as UserProfile;
-            if (data.uid === user.uid) {
-              latestKnownProfile = data;
-              setProfile(data);
-            }
+          await updateDoc(userRef, { updatedAt: serverTimestamp() });
+        } catch (fallbackErr) {
+          if (isPermissionDeniedError(fallbackErr)) {
+            console.warn(
+              `Login metadata update skipped for users/${user.uid}: existing profile loaded, but deployed Firestore rules denied metadata update.`,
+            );
+          } else {
+            logFirestoreIssue(fallbackErr, OperationType.UPDATE, `users/${user.uid}`);
           }
-        } catch {
-          // Let onSnapshot attempt live delivery
         }
       }
 
-      profileUnsub = onSnapshot(
+      const effectiveRole: UserRole = isBootstrappedOwner ? 'super_admin' : existing.role;
+      if (email) {
+        const blocked = existing.status !== 'active';
+        void writeAuthLogSafe({
+          uid: user.uid,
+          email,
+          role: effectiveRole,
+          event: blocked ? 'access_blocked' : 'login',
+          detail: blocked
+            ? `Access blocked: account status is ${existing.status}.`
+            : `Signed in and routed to ${effectiveRole} workplace.`,
+        });
+      }
+    },
+    [logFirestoreIssue],
+  );
+
+  const attachProfileListener = useCallback(
+    (user: FirebaseUser, seq: number) => {
+      if (profileUnsubRef.current) {
+        profileUnsubRef.current();
+        profileUnsubRef.current = null;
+      }
+      const userRef = doc(db, 'users', user.uid);
+      profileUnsubRef.current = onSnapshot(
         userRef,
         (docSnap) => {
+          if (seq !== sessionSeqRef.current) return;
           if (docSnap.exists()) {
             const data = docSnap.data() as UserProfile;
             if (data.uid !== user.uid) {
@@ -562,13 +591,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               setAuthReady(true);
               return;
             }
-            // Prevent a stale offline cache snapshot from regressing a server-confirmed
-            // completed, activated, or approved client back into pending onboarding.
+            const prev = latestKnownProfileRef.current;
             const prevActive =
-              latestKnownProfile?.accountLifecycleStatus === 'active' ||
-              latestKnownProfile?.accountLifecycleStatus === 'ACTIVE_REVIEW_PENDING' ||
-              latestKnownProfile?.accountLifecycleStatus === 'ACTIVE_VERIFIED' ||
-              latestKnownProfile?.accountLifecycleStatus === 'ACTIVE';
+              prev?.accountLifecycleStatus === 'active' ||
+              prev?.accountLifecycleStatus === 'ACTIVE_REVIEW_PENDING' ||
+              prev?.accountLifecycleStatus === 'ACTIVE_VERIFIED' ||
+              prev?.accountLifecycleStatus === 'ACTIVE';
             const nextActive =
               data.accountLifecycleStatus === 'active' ||
               data.accountLifecycleStatus === 'ACTIVE_REVIEW_PENDING' ||
@@ -576,12 +604,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               data.accountLifecycleStatus === 'ACTIVE';
             const wouldRegress =
               docSnap.metadata.fromCache &&
-              latestKnownProfile !== null &&
-              ((latestKnownProfile.onboardingComplete && !data.onboardingComplete) ||
-                (latestKnownProfile.approvalStatus === 'approved' && data.approvalStatus !== 'approved') ||
+              prev !== null &&
+              ((prev.onboardingComplete && !data.onboardingComplete) ||
+                (prev.approvalStatus === 'approved' && data.approvalStatus !== 'approved') ||
                 (prevActive && !nextActive));
             if (!wouldRegress) {
-              latestKnownProfile = data;
+              latestKnownProfileRef.current = data;
               setProfile(data);
               setAuthError(null);
             }
@@ -589,18 +617,260 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setAuthReady(true);
         },
         (error) => {
-          handleFirestoreError(error, OperationType.GET, `users/${user.uid}`);
+          if (seq !== sessionSeqRef.current) return;
+          // Do NOT throw uncaught inside onSnapshot error callback; preserve any loaded profile and allow retry.
+          logFirestoreIssue(error, OperationType.GET, `users/${user.uid}`);
+          if (!latestKnownProfileRef.current) {
+            if (isPermissionDeniedError(error)) {
+              setAuthError(formatProfilePermissionError(user.uid));
+            } else {
+              setAuthError(
+                `Unable to load your account profile (users/${user.uid}) right now. Click Retry Account Sync to try again.`,
+              );
+            }
+          }
+          setAuthReady(true);
         },
       );
+    },
+    [logFirestoreIssue],
+  );
 
-      void loadPrivateProfile(user.uid);
-    });
+  // Read-first, non-destructive profile loader & recovery coordinator.
+  const loadAndRecoverUserProfile = useCallback(
+    async (user: FirebaseUser, opts?: { forceTokenRefresh?: boolean }) => {
+      const seq = ++sessionSeqRef.current;
+      setProfileLoading(true);
+      try {
+        await ensureValidIdToken(user, Boolean(opts?.forceTokenRefresh));
+        if (seq !== sessionSeqRef.current) return;
+
+        const userRef = doc(db, 'users', user.uid);
+        let serverSnap: DocumentSnapshot | null = null;
+        let readCameFromServer = false;
+
+        try {
+          serverSnap = await getDocFromServer(userRef);
+          readCameFromServer = true;
+        } catch (readErr) {
+          if (isPermissionDeniedError(readErr)) {
+            // Retry once with a forced ID token refresh in case claims were stale
+            if (!opts?.forceTokenRefresh) {
+              await ensureValidIdToken(user, true);
+              if (seq !== sessionSeqRef.current) return;
+              try {
+                serverSnap = await getDocFromServer(userRef);
+                readCameFromServer = true;
+              } catch (retryErr) {
+                logFirestoreIssue(retryErr, OperationType.GET, `users/${user.uid}`);
+                if (isPermissionDeniedError(retryErr)) {
+                  setAuthError(formatProfilePermissionError(user.uid));
+                } else {
+                  setAuthError(
+                    `Unable to read your account profile (users/${user.uid}). Click Retry Account Sync to try again.`,
+                  );
+                }
+                setAuthReady(true);
+                return;
+              }
+            } else {
+              logFirestoreIssue(readErr, OperationType.GET, `users/${user.uid}`);
+              setAuthError(formatProfilePermissionError(user.uid));
+              setAuthReady(true);
+              return;
+            }
+          } else if (isOfflineOrTransientError(readErr)) {
+            try {
+              const cachedSnap = await getDoc(userRef);
+              if (seq !== sessionSeqRef.current) return;
+              if (cachedSnap.exists()) {
+                serverSnap = cachedSnap;
+              }
+            } catch {
+              // Fall through to listener / recoverable error below
+            }
+          } else {
+            logFirestoreIssue(readErr, OperationType.GET, `users/${user.uid}`);
+          }
+        }
+
+        if (seq !== sessionSeqRef.current) return;
+
+        if (serverSnap && serverSnap.exists()) {
+          const data = serverSnap.data() as UserProfile;
+          if (data.uid !== user.uid) {
+            setAuthError(`Account profile UID mismatch at users/${user.uid}.`);
+            setAuthReady(true);
+            return;
+          }
+          latestKnownProfileRef.current = data;
+          setProfile(data);
+          setAuthError(null);
+          attachProfileListener(user, seq);
+          setAuthReady(true);
+
+          // Non-blocking best-effort metadata update & private profile load
+          void syncExistingProfileMetadataBestEffort(user, data);
+          void loadPrivateProfile(user.uid);
+          return;
+        }
+
+        // Only attempt missing-profile recovery create when the server CONFIRMED !exists()
+        if (readCameFromServer && serverSnap && !serverSnap.exists()) {
+          if (!user.emailVerified) {
+            setProfile(null);
+            setPrivateProfile(null);
+            setAuthReady(true);
+            return;
+          }
+          let createOutcome: 'created' | 'exists' | 'permission-denied';
+          try {
+            createOutcome = await createMissingProfileSafely(user);
+          } catch (createErr) {
+            logFirestoreIssue(createErr, OperationType.CREATE, `users/${user.uid}`);
+            if (isPermissionDeniedError(createErr)) {
+              setAuthError(formatProfilePermissionError(user.uid));
+            } else {
+              setAuthError(
+                'Unable to complete initial profile recovery right now. No duplicate account was created — click Retry Account Sync.',
+              );
+            }
+            setAuthReady(true);
+            return;
+          }
+          if (seq !== sessionSeqRef.current) return;
+
+          if (createOutcome === 'permission-denied') {
+            setAuthError(formatProfilePermissionError(user.uid));
+            setAuthReady(true);
+            return;
+          }
+
+          try {
+            const recoveredSnap = await getDocFromServer(userRef);
+            if (seq !== sessionSeqRef.current) return;
+            if (recoveredSnap.exists()) {
+              const recoveredData = recoveredSnap.data() as UserProfile;
+              if (recoveredData.uid === user.uid) {
+                latestKnownProfileRef.current = recoveredData;
+                setProfile(recoveredData);
+                setAuthError(null);
+                attachProfileListener(user, seq);
+                void loadPrivateProfile(user.uid);
+                setAuthReady(true);
+                return;
+              }
+              setAuthError(`Account profile UID mismatch at users/${user.uid}.`);
+              setAuthReady(true);
+              return;
+            }
+          } catch (postCreateReadErr) {
+            logFirestoreIssue(postCreateReadErr, OperationType.GET, `users/${user.uid}`);
+          }
+        }
+
+        // Fallback for offline/transient read failures without overwriting any document
+        attachProfileListener(user, seq);
+        if (!readCameFromServer) {
+          setAuthError(
+            `Unable to reach the database to load your profile (users/${user.uid}). Check your connection and click Retry Account Sync.`,
+          );
+        } else {
+          setAuthError(
+            `Your profile record (users/${user.uid}) could not be loaded yet. Click Retry Account Sync to try again.`,
+          );
+        }
+        setAuthReady(true);
+      } finally {
+        if (seq === sessionSeqRef.current) {
+          setProfileLoading(false);
+        }
+      }
+    },
+    [
+      attachProfileListener,
+      createMissingProfileSafely,
+      ensureValidIdToken,
+      loadPrivateProfile,
+      logFirestoreIssue,
+      syncExistingProfileMetadataBestEffort,
+    ],
+  );
+
+  useEffect(() => {
+    let active = true;
+    let authUnsub: (() => void) | null = null;
+
+    const startAuth = async () => {
+      try {
+        if (typeof auth.authStateReady === 'function') {
+          await auth.authStateReady();
+        }
+      } catch {
+        // Proceed with onAuthStateChanged fallback
+      }
+      if (!active) return;
+
+      authUnsub = onAuthStateChanged(auth, async (user) => {
+        if (!active) return;
+        if (profileUnsubRef.current) {
+          profileUnsubRef.current();
+          profileUnsubRef.current = null;
+        }
+
+        if (!user) {
+          sessionSeqRef.current += 1;
+          latestKnownProfileRef.current = null;
+          setFirebaseUser(null);
+          setProfile(null);
+          setPrivateProfile(null);
+          setAuthError(null);
+          setProfileLoading(false);
+          setGmailAccessToken(null);
+          setGmailError(null);
+          clearAllMailboxSessions();
+          setAuthReady(true);
+          return;
+        }
+
+        try {
+          const wasVerified = user.emailVerified;
+          await user.reload();
+          if (!wasVerified && user.emailVerified) {
+            await user.getIdToken(true);
+          }
+        } catch {
+          // Offline or transient reload error — continue with restored auth state
+        }
+        if (!active) return;
+
+        setFirebaseUser(user);
+        if (!user.emailVerified) {
+          sessionSeqRef.current += 1;
+          latestKnownProfileRef.current = null;
+          setProfile(null);
+          setPrivateProfile(null);
+          setProfileLoading(false);
+          setAuthReady(true);
+          return;
+        }
+
+        await loadAndRecoverUserProfile(user);
+      });
+    };
+
+    void startAuth();
 
     return () => {
-      authUnsub();
-      if (profileUnsub) profileUnsub();
+      active = false;
+      sessionSeqRef.current += 1;
+      if (authUnsub) authUnsub();
+      if (profileUnsubRef.current) {
+        profileUnsubRef.current();
+        profileUnsubRef.current = null;
+      }
     };
-  }, [loadPrivateProfile, syncUserAccount]);
+  }, [loadAndRecoverUserProfile]);
 
   const signInWithGoogle = useCallback(async () => {
     setSigningIn(true);
@@ -877,39 +1147,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refreshAccount = useCallback(async () => {
     if (!auth.currentUser) return;
+    setProfileLoading(true);
     try {
       await auth.currentUser.reload();
       await auth.currentUser.getIdToken(true);
       const refreshed = auth.currentUser;
       setFirebaseUser(refreshed);
       if (refreshed.emailVerified) {
-        await syncUserAccount(refreshed);
-        const userRef = doc(db, 'users', refreshed.uid);
-        const snap = await getDocFromServer(userRef).catch(() => getDoc(userRef));
-        if (snap.exists()) {
-          const data = snap.data() as UserProfile;
-          if (data.uid === refreshed.uid) {
-            setProfile(data);
-            setAuthError(null);
-          } else {
-            setAuthError(`Account profile UID mismatch at users/${refreshed.uid}.`);
-          }
-        }
-        await loadPrivateProfile(refreshed.uid);
+        await loadAndRecoverUserProfile(refreshed, { forceTokenRefresh: true });
       }
     } catch (err) {
+      logFirestoreIssue(err, OperationType.GET, `users/${auth.currentUser?.uid || 'unknown'}`);
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('Missing or insufficient permissions')) {
-        setAuthError(
-          'Database permission denied for your user profile (users/' +
-            auth.currentUser.uid +
-            '). Ensure the latest firestore.rules are deployed to the configured Firestore database.',
-        );
+      if (msg.includes('Missing or insufficient permissions') && auth.currentUser) {
+        setAuthError(formatProfilePermissionError(auth.currentUser.uid));
       } else {
         setAuthError('Unable to synchronize your account profile right now. Please try again.');
       }
+    } finally {
+      setProfileLoading(false);
     }
-  }, [loadPrivateProfile, syncUserAccount]);
+  }, [loadAndRecoverUserProfile, logFirestoreIssue]);
 
   const isVerifiedOwner =
     !!firebaseUser &&
@@ -953,6 +1211,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isStaff,
         hasPermission,
         signingIn,
+        profileLoading,
         authError,
         signInWithGoogle,
         signInWithEmail,

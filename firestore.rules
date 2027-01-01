@@ -700,7 +700,7 @@ service cloud.firestore {
 
     // Central Account Registry (UID-keyed)
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdminOrAbove() || isAssignedStaffForData(existing()));
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdminOrAbove() || (resource != null && isAssignedStaffForData(resource.data)));
       allow list: if isAdminOrAbove() || isAssignedStaffForData(resource.data);
 
       allow create: if isVerifiedUser()
@@ -947,7 +947,7 @@ service cloud.firestore {
           isOwner(userId) ||
           isSuperAdmin() ||
           isAdminOrAbove() ||
-          isAssignedStaffForData(get(/databases/$(database)/documents/users/$(userId)).data)
+          (exists(/databases/$(database)/documents/users/$(userId)) && isAssignedStaffForData(get(/databases/$(database)/documents/users/$(userId)).data))
         );
         allow create, update: if isVerifiedUser()
           && isValidId(userId)

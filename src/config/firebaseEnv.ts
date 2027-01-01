@@ -40,6 +40,13 @@ export function resolveFirebaseWebConfig(): ResolvedFirebaseWebConfig {
   const usingEnv = Boolean(envProjectId && envApiKey && envAppId);
 
   if (usingEnv) {
+    const envDatabaseId = readEnv('VITE_FIREBASE_DATABASE_ID');
+    const resolvedDatabaseId = envDatabaseId
+      ? envDatabaseId
+      : envProjectId === fallbackConfig.projectId
+        ? fallbackConfig.firestoreDatabaseId || '(default)'
+        : '(default)';
+
     return {
       projectId: envProjectId,
       appId: envAppId,
@@ -48,7 +55,7 @@ export function resolveFirebaseWebConfig(): ResolvedFirebaseWebConfig {
       storageBucket: readEnv('VITE_FIREBASE_STORAGE_BUCKET') || `${envProjectId}.firebasestorage.app`,
       messagingSenderId: readEnv('VITE_FIREBASE_MESSAGING_SENDER_ID'),
       measurementId: readEnv('VITE_FIREBASE_MEASUREMENT_ID'),
-      firestoreDatabaseId: readEnv('VITE_FIREBASE_DATABASE_ID') || '(default)',
+      firestoreDatabaseId: resolvedDatabaseId,
       oAuthClientId: readEnv('VITE_GOOGLE_CLIENT_ID') || readEnv('VITE_FIREBASE_OAUTH_CLIENT_ID'),
       recaptchaSiteKey: readEnv('VITE_FIREBASE_RECAPTCHA_SITE_KEY'),
       source: 'env',
