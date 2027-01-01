@@ -19,6 +19,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  CreditCard,
   DollarSign,
   FileBarChart2,
   Headphones,
@@ -69,6 +70,7 @@ import { AdminReports } from './AdminReports';
 import { NotificationsView } from '../shared/NotificationsView';
 import { GmailSupportView } from '../shared/GmailSupportView';
 import { ClientActivationManagement } from './ClientActivationManagement';
+import { ManualPaymentsAdmin } from './ManualPaymentsAdmin';
 
 type AdminDeskTab =
   | 'dashboard'
@@ -78,6 +80,7 @@ type AdminDeskTab =
   | 'verification'
   | 'staff'
   | 'videos'
+  | 'manual_payments'
   | 'finance'
   | 'reviews'
   | 'complaints'
@@ -472,6 +475,7 @@ export function AdminWorkplace({
     { id: 'verification', label: 'Account Verification', icon: BadgeCheck, allowed: canClients },
     { id: 'staff', label: 'Staff Management', icon: UserCog, allowed: true },
     { id: 'videos', label: 'Video Management', icon: PlaySquare, allowed: canTasks },
+    { id: 'manual_payments', label: 'Manual Payments', icon: CreditCard, allowed: canFinance },
     { id: 'finance', label: 'Finance Management', icon: DollarSign, allowed: canFinance },
     { id: 'reviews', label: 'Client Reviews', icon: Star, allowed: canReviews },
     { id: 'complaints', label: 'Complaints', icon: AlertTriangle, allowed: canSupport },
@@ -1230,6 +1234,8 @@ export function AdminWorkplace({
               </div>
             </div>
           )}
+
+          {tab === 'manual_payments' && canFinance && <ManualPaymentsAdmin onToast={onToast} />}
 
           {tab === 'finance' && canFinance && <AdminFinance onToast={onToast} />}
 

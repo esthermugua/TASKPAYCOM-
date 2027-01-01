@@ -19,18 +19,16 @@ service firebase.storage {
       return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
 
-    // NOTE: Before deploying to your brand-new independent TASKPAY-PRODUCTION
-    // project, verify your database ID below. Standard new Firebase projects use
-    // "(default)". Never point this at another website's Firestore database.
+    // Bound strictly to the active TASKPAY.COM Firestore database
     function isSuperAdmin() {
       return isSignedIn() && (
         (
-          firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid)) &&
-          firestore.get(/databases/(default)/documents/admins/$(request.auth.uid)).data.role == 'super_admin'
+          firestore.exists(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/admins/$(request.auth.uid)) &&
+          firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/admins/$(request.auth.uid)).data.role == 'super_admin'
         ) || (
-          firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) &&
-          firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'super_admin' &&
-          firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.status == 'active'
+          firestore.exists(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)) &&
+          firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)).data.role == 'super_admin' &&
+          firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)).data.status == 'active'
         )
       );
     }
@@ -38,9 +36,9 @@ service firebase.storage {
     function isAdminOrStaff() {
       return isSuperAdmin() || (
         isSignedIn() &&
-        firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) &&
-        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role in ['staff', 'admin', 'super_admin'] &&
-        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.status == 'active'
+        firestore.exists(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)) &&
+        firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)).data.role in ['staff', 'admin', 'super_admin'] &&
+        firestore.get(/databases/ai-studio-f03a7982-b34e-40c7-a680-a885f8aaf01d/documents/users/$(request.auth.uid)).data.status == 'active'
       );
     }
 
@@ -48,6 +46,12 @@ service firebase.storage {
       return request.resource.size > 0
         && request.resource.size <= 10 * 1024 * 1024
         && request.resource.contentType.matches('^(application/pdf|application/msword|application/vnd\\.openxmlformats-officedocument\\.(wordprocessingml\\.document|spreadsheetml\\.sheet|presentationml\\.presentation)|application/vnd\\.ms-excel|text/plain|text/csv|image/png|image/jpeg|image/webp)$');
+    }
+
+    function isAllowedEvidenceFile() {
+      return request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && request.resource.contentType.matches('^(application/pdf|image/png|image/jpeg|image/webp)$');
     }
 
     function isAllowedProfileImage() {
@@ -67,6 +71,13 @@ service firebase.storage {
       allow read: if isOwner(userId) || isAdminOrStaff();
       allow write: if isOwner(userId) && isAllowedProfileImage();
       allow delete: if isOwner(userId) || isSuperAdmin();
+    }
+
+    // Manual payment evidence (strictly private to owner and authorized admin/staff; never deletable by clients)
+    match /paymentEvidence/{userId}/{paymentId}/{fileName} {
+      allow read: if isOwner(userId) || isAdminOrStaff();
+      allow write: if isOwner(userId) && isValidId(paymentId) && isAllowedEvidenceFile();
+      allow delete: if isSuperAdmin();
     }
 
     // Client verification / supporting documents (strictly private, never public)

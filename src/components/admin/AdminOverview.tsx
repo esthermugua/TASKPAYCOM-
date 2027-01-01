@@ -117,7 +117,7 @@ export function AdminOverview({ onNavigateTab }: AdminOverviewProps) {
 
   // Reconciled calculations strictly from real Firestore records
   const stats = useMemo(() => {
-    const clients = users.filter((u) => u.role === 'client');
+    const clients = users.filter((u) => !u.role || u.role === 'client');
     const staff = users.filter((u) => u.role === 'staff');
     const admins = users.filter((u) => u.role === 'admin' || u.role === 'super_admin');
 

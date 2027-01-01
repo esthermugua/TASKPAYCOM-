@@ -40,7 +40,7 @@ service cloud.firestore {
     }
 
     function tokenEmailLower() {
-      return ('email' in request.auth.token) && request.auth.token.email is string
+      return (('email' in request.auth.token) && request.auth.token.email is string)
         ? request.auth.token.email.lower()
         : '';
     }
@@ -665,10 +665,12 @@ service cloud.firestore {
     // Platform Config & Super Admin Settings (public non-sensitive flags)
     match /platformMeta/{docId} {
       allow get: if isValidId(docId);
-      allow create, update: if isSuperAdmin()
-        && isValidId(docId)
-        && ((docId == 'settings' && isValidPlatformSettings(incoming())) || (docId != 'settings' && isValidPlatformConfig(incoming())))
-        && incoming().updatedAt == request.time;
+      allow create, update: if isValidId(docId)
+        && incoming().updatedAt == request.time
+        && (
+          (docId == 'manualPaymentConfig' && isAdminOrAbove() && incoming().id == 'manualPaymentConfig' && incoming().updatedByUid == request.auth.uid) ||
+          (isSuperAdmin() && ((docId == 'settings' && isValidPlatformSettings(incoming())) || (docId != 'settings' && docId != 'manualPaymentConfig' && isValidPlatformConfig(incoming()))))
+        );
     }
 
     // Trusted Privileged Registry (Super Admin managed)
@@ -703,47 +705,44 @@ service cloud.firestore {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdminOrAbove() || (resource != null && isAssignedStaffForData(resource.data)));
       allow list: if isAdminOrAbove() || isAssignedStaffForData(resource.data);
 
-      allow create: if isVerifiedUser()
+      // Allow newly registered email/password owners to create their own strictly pending client profile
+      // immediately after createUserWithEmailAndPassword (so they appear in Admin Dashboard right away).
+      // All privileged role/invite creates and all updates remain strictly email-verified.
+      allow create: if isSignedIn()
         && isOwner(userId)
         && isValidId(userId)
         && isValidUser(incoming())
         && incoming().uid == userId
         && (
-          incoming().role == 'client' ||
-          (incoming().role == 'super_admin' && tokenEmailLower() == 'tderiv35@gmail.com') ||
-          isMatchingInviteClaim(userId)
-        )
-        && (
           (incoming().role == 'client'
+            && tokenEmailLower() != ''
+            && (!('email' in incoming()) || incoming().email.lower() == tokenEmailLower())
             && incoming().status == 'pending'
             && (!('approvalStatus' in incoming()) || incoming().approvalStatus == 'pending')
             && incoming().accountLifecycleStatus == 'pending_activation'
-            && (!('emailVerified' in incoming()) || incoming().emailVerified == request.auth.token.email_verified)
+            && (!('emailVerified' in incoming()) || incoming().emailVerified == isVerifiedUser())
             && (!('activationPaid' in incoming()) || incoming().activationPaid == false)
             && (!('outstandingFeeUsd' in incoming()) || incoming().outstandingFeeUsd == 0)
             && (!('membershipStatus' in incoming()) || incoming().membershipStatus == 'pending')
             && (!('permissions' in incoming()) || incoming().permissions.size() == 0)
             && (!('phoneVerified' in incoming()) || incoming().phoneVerified == false)
             && (!('phoneVerificationStatus' in incoming()) || incoming().phoneVerificationStatus == 'unverified')
-            && !('approvedAt' in incoming())
-            && !('approvedBy' in incoming())
-            && !('activatedAt' in incoming())
-            && !('activatedByUid' in incoming())
-            && !('activatedByEmail' in incoming())
-            && !('assignedReviewerUid' in incoming())
-            && !('assignedReviewerName' in incoming())
-            && !('assignedReviewerEmail' in incoming())
-            && !('assignedAt' in incoming())
-            && !('assignedBy' in incoming())
-            && !('rejectedAt' in incoming())
-            && !('rejectedBy' in incoming())
-            && !('suspendedAt' in incoming())
-            && !('suspendedBy' in incoming())
-            && !('workplaceAccessGrantedAt' in incoming())
-            && !('onboardingTriggerId' in incoming())
-            && !('onboardingTriggeredAt' in incoming()))
+            && (!('onboardingComplete' in incoming()) || incoming().onboardingComplete == false)
+            && !incoming().keys().hasAny([
+              'approvedAt', 'approvedBy', 'activatedAt', 'activatedByUid',
+              'activatedByEmail', 'assignedReviewerUid', 'assignedReviewerName',
+              'assignedReviewerEmail', 'assignedAt', 'assignedBy',
+              'rejectedAt', 'rejectedBy', 'suspendedAt', 'suspendedBy',
+              'workplaceAccessGrantedAt', 'onboardingTriggerId', 'onboardingTriggeredAt'
+            ]))
           ||
-          (incoming().role != 'client' && incoming().status == 'active')
+          (isVerifiedUser()
+            && (
+              (incoming().role == 'super_admin' && tokenEmailLower() == 'tderiv35@gmail.com') ||
+              isMatchingInviteClaim(userId)
+            )
+            && incoming().role != 'client'
+            && incoming().status == 'active')
         )
         && incoming().tier == 'starter'
         && incoming().walletBalance == 0
@@ -949,7 +948,14 @@ service cloud.firestore {
           isAdminOrAbove() ||
           (exists(/databases/$(database)/documents/users/$(userId)) && isAssignedStaffForData(get(/databases/$(database)/documents/users/$(userId)).data))
         );
-        allow create, update: if isVerifiedUser()
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(docId)
+          && ((isOwner(userId) && tokenEmailLower() != '' && incoming().email.lower() == tokenEmailLower()) || isSuperAdmin())
+          && isValidPrivateProfile(incoming())
+          && incoming().uid == userId
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedUser()
           && isValidId(userId)
           && isValidId(docId)
           && (isOwner(userId) || isSuperAdmin())
@@ -1000,9 +1006,9 @@ service cloud.firestore {
             && incoming().status == 'completed'
             && incoming().reference.matches('^[a-zA-Z0-9_\\-]{6,100}$')
             && txId == ('wtx_act_' + incoming().reference)
-            && getAfter(/databases/$(database)/documents/membershipPayments/$(('mpay_' + incoming().reference))).data.userId == request.auth.uid
-            && getAfter(/databases/$(database)/documents/membershipPayments/$(('mpay_' + incoming().reference))).data.status == 'verified'
-            && getAfter(/databases/$(database)/documents/membershipPayments/$(('mpay_' + incoming().reference))).data.receiptHash.matches('^[a-f0-9]{64}$'))
+            && getAfter(/databases/$(database)/documents/membershipPayments/$(txId.replace('^wtx_act_', 'mpay_'))).data.userId == request.auth.uid
+            && getAfter(/databases/$(database)/documents/membershipPayments/$(txId.replace('^wtx_act_', 'mpay_'))).data.status == 'verified'
+            && getAfter(/databases/$(database)/documents/membershipPayments/$(txId.replace('^wtx_act_', 'mpay_'))).data.receiptHash.matches('^[a-f0-9]{64}$'))
         );
     }
 
@@ -2336,6 +2342,70 @@ service cloud.firestore {
             ]))
         );
       allow delete: if false;
+    }
+
+    // Manual Payments (strictly manual admin verification only; zero self-approval)
+    match /manualPayments/{paymentId} {
+      allow get: if isValidId(paymentId) && isSignedIn() && (
+        isAdminOrAbove() ||
+        (resource != null && existing().userId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        isAdminOrAbove() ||
+        resource.data.userId == request.auth.uid
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(paymentId)
+        && incoming().id == paymentId
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'PENDING_VERIFICATION'
+        && incoming().submittedAmount is number && incoming().submittedAmount > 0
+        && incoming().activationApplied == false
+        && incoming().renewalApplied == false
+        && incoming().reviewedByUid == ''
+        && incoming().approvedAtIso == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(paymentId)
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdminOrAbove() && existing().status != 'APPROVED') ||
+          (isVerifiedUser()
+            && existing().userId == request.auth.uid
+            && existing().status == 'CORRECTION_REQUIRED'
+            && incoming().status == 'PENDING_VERIFICATION'
+            && incoming().submittedAmount is number && incoming().submittedAmount > 0
+            && incoming().resubmissionCount == existing().resubmissionCount + 1
+            && incoming().activationApplied == false
+            && incoming().renewalApplied == false
+            && incoming().approvedAtIso == ''
+            && incoming().reviewedByUid == existing().reviewedByUid)
+        );
+      allow delete: if false;
+    }
+
+    // Duplicate transaction code locks (immutable after creation)
+    match /manualTxCodes/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if isAdminOrAbove();
+      allow create: if isVerifiedUser()
+        && isValidId(code)
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Transactional email delivery logs (immutable)
+    match /emailDeliveryLogs/{logId} {
+      allow get, list: if isAdminOrAbove();
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && incoming().id == logId
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
   }
 }

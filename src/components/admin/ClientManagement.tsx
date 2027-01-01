@@ -5,6 +5,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
 } from 'firebase/firestore';
 import {
@@ -198,9 +199,36 @@ export function ClientManagement({ onToast, onOpenSettings }: ClientManagementPr
     }
   }, []);
 
+  // Real-time listener so newly registered clients from any device or browser appear automatically
   useEffect(() => {
-    void loadData(false);
-  }, [loadData]);
+    let active = true;
+    setLoading(true);
+    void loadPlatformSettings()
+      .then((loaded) => {
+        if (active) setSettings(loaded);
+      })
+      .catch(() => undefined);
+
+    const unsub = onSnapshot(
+      query(collection(db, 'users'), limit(500)),
+      (snap) => {
+        if (!active) return;
+        const list = snap.docs.map((d) => ({ uid: d.id, ...d.data() }) as UserProfile);
+        setUsers(list);
+        setLoading(false);
+      },
+      (err) => {
+        if (!active) return;
+        handleFirestoreError(err, OperationType.LIST, 'users');
+        setLoading(false);
+      },
+    );
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
 
   const refreshSingleClient = useCallback(async (uid: string) => {
     try {
@@ -216,8 +244,9 @@ export function ClientManagement({ onToast, onOpenSettings }: ClientManagementPr
     }
   }, []);
 
-  const clients = useMemo(() => users.filter((u) => u.role === 'client'), [users]);
-  const staffMembers = useMemo(() => users.filter((u) => u.role !== 'client'), [users]);
+  // Include legacy or recovered documents missing an explicit role field so no client is silently hidden
+  const clients = useMemo(() => users.filter((u) => !u.role || u.role === 'client'), [users]);
+  const staffMembers = useMemo(() => users.filter((u) => u.role && u.role !== 'client'), [users]);
 
   const dateScopedClients = useMemo(
     () =>
@@ -388,6 +417,7 @@ export function ClientManagement({ onToast, onOpenSettings }: ClientManagementPr
           code,
           c.country,
           c.businessName,
+          c.contactPhone,
           priv?.phone,
           priv?.altPhone,
         ]
@@ -550,7 +580,7 @@ export function ClientManagement({ onToast, onOpenSettings }: ClientManagementPr
       c.displayName || '',
       c.handle || '',
       c.email || '',
-      privateProfiles[c.uid]?.phone || '',
+      c.contactPhone || privateProfiles[c.uid]?.phone || '',
       c.country || '',
       c.accountType || '',
       c.registrationMethod || 'unknown',
@@ -724,6 +754,30 @@ export function ClientManagement({ onToast, onOpenSettings }: ClientManagementPr
           </button>
         </div>
       </div>
+
+      {/* Incomplete Profile Alert (if any registered profiles are missing details) */}
+      {!loading && kpis.awaitingOnboarding > 0 && (
+        <div className="rounded-2xl bg-amber-500/10 border border-amber-500/30 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-amber-200">
+            <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold text-amber-100">
+                {kpis.awaitingOnboarding} client profile{kpis.awaitingOnboarding === 1 ? '' : 's'} still completing registration details
+              </p>
+              <p className="text-amber-200/85 mt-0.5">
+                These accounts are saved in Firestore with their Firebase UID so they appear immediately, even before email verification or onboarding completion.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => applyKpiPreset('awaiting_onboarding')}
+            className="glass-btn px-3 py-1.5 text-xs font-medium text-amber-200 rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            View Incomplete
+          </button>
+        </div>
+      )}
 
       {/* Live Global Registration Controls Summary */}
       <div className="glass-card rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -1139,14 +1193,23 @@ export function ClientManagement({ onToast, onOpenSettings }: ClientManagementPr
                           {c.displayName || 'Unnamed Client'}
                         </p>
                         <p className="text-[11px] text-[#64748B] font-mono mt-0.5">{code}</p>
+                        <p className="text-[10px] text-[#64748B] font-mono truncate max-w-[170px]" title={`Firebase UID: ${c.uid}`}>
+                          UID: {c.uid}
+                        </p>
                         {c.handle && (
                           <p className="text-[11px] text-[#94A3B8]">@{c.handle}</p>
+                        )}
+                        {(!c.displayName || (!c.contactPhone && !priv?.phone) || !c.country) && (
+                          <p className="text-[10px] text-amber-300 mt-1 inline-flex items-center gap-1">
+                            <AlertTriangle className="w-3 h-3 shrink-0" />
+                            Incomplete profile
+                          </p>
                         )}
                       </td>
                       <td className="py-3.5 px-3 align-top">
                         <p className="text-[#CBD5E1]">{c.email || 'No email'}</p>
                         <p className="text-[11px] text-[#94A3B8] mt-0.5">
-                          {priv?.phone || 'Phone not set'}
+                          {c.contactPhone || priv?.phone || 'Phone not set'}
                         </p>
                         <p className="text-[11px] text-[#64748B]">{c.country || 'Country unset'}</p>
                       </td>
@@ -1171,6 +1234,9 @@ export function ClientManagement({ onToast, onOpenSettings }: ClientManagementPr
                         </div>
                         <p className="text-[11px] text-[#94A3B8]">
                           Approval: <StatusLabel status={approval} />
+                        </p>
+                        <p className={`text-[10px] ${c.status === 'active' ? 'text-[#00D98B]' : 'text-[#94A3B8]'}`}>
+                          Workplace: {c.status === 'active' ? 'Activated' : c.status === 'suspended' ? 'Suspended' : 'Pending activation'}
                         </p>
                       </td>
                       <td className="py-3.5 px-3 align-top space-y-0.5">

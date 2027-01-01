@@ -84,6 +84,7 @@ export type AdminTab =
   | 'compliance_config'
   | 'compliance_notifications'
   // FINANCE
+  | 'manual_payments'
   | 'finance'
   | 'paystack'
   | 'wallets'
@@ -196,6 +197,7 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
     key: 'finance',
     title: 'Finance',
     items: [
+      { id: 'manual_payments', label: 'Manual Payments & Verification', icon: CreditCard, permission: 'manage_finance' },
       { id: 'finance', label: 'Finance Overview', icon: DollarSign, permission: 'manage_finance' },
       { id: 'paystack', label: 'Paystack', icon: CreditCard, permission: 'manage_finance' },
       { id: 'wallets', label: 'Client Wallets', icon: Wallet, permission: 'manage_finance' },

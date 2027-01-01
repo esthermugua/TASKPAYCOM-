@@ -11,6 +11,7 @@ import {
   registerMembershipAndReferralRoutes,
 } from './server-membership-referral';
 import { registerActivationRoutes } from './server-activation';
+import { registerManualPaymentRoutes } from './server-manual-payments';
 import {
   getFirebaseConfigSource,
   getFirebaseProjectId,
@@ -18,6 +19,12 @@ import {
   verifyCallerIsAdmin,
   verifyFirebaseBearerToken,
 } from './server-firebase-config';
+import {
+  isDatabaseConfigured,
+  processVerifiedPaystackTransactionInPg,
+  recordProviderEventOnlyInPg,
+  registerNeonFinanceRoutes,
+} from './server-neon-finance';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -91,6 +98,12 @@ export function createApp() {
   // Client Activation Checklist, Backend Activation Gate & Direct Workplace Links
   registerActivationRoutes(app);
 
+  // Manual Payment Submission, Duplicate Detection & Admin Verification Engine (ALL payments are manual)
+  registerManualPaymentRoutes(app);
+
+  // Neon PostgreSQL Authoritative Financial Ledger & Health Check Routes
+  registerNeonFinanceRoutes(app);
+
   // Lightweight health & integration readiness endpoints (never exposes secret keys)
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -98,6 +111,31 @@ export function createApp() {
       service: 'TASKPAYCOM',
       timestamp: new Date().toISOString(),
     });
+  });
+
+  // Records client profile creation failures (requires valid Firebase ID token; never logs secrets/passwords)
+  app.post('/api/registration/report-issue', async (req, res) => {
+    const caller = await verifyFirebaseBearerToken(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Authentication required to report a registration profile issue.' });
+      return;
+    }
+    const body = (req.body || {}) as { stage?: unknown; code?: unknown; message?: unknown };
+    const stage = String(body.stage || 'profile_create').slice(0, 60);
+    const code = String(body.code || 'unknown').slice(0, 80);
+    const message = String(body.message || '').slice(0, 300);
+    console.error(
+      '[TASKPAY Registration Profile Failure]',
+      JSON.stringify({
+        uid: caller.uid,
+        emailVerified: caller.emailVerified,
+        stage,
+        code,
+        message,
+        timestamp: new Date().toISOString(),
+      }),
+    );
+    res.json({ logged: true, uid: caller.uid });
   });
 
   app.get('/api/health/firebase', (_req, res) => {
@@ -135,75 +173,17 @@ export function createApp() {
     });
   });
 
-  // Server-side Paystack transaction initialization (requires verified Firebase user)
+  // Automatic payment checkout is disabled. TASKPAY.COM enforces manual admin verification.
   app.post('/api/paystack/initialize', async (req, res) => {
     const caller = await verifyFirebaseBearerToken(req);
     if (!caller || !caller.emailVerified) {
-      res.status(401).json({ error: 'Sign in with a verified account to initialize a payment.' });
+      res.status(401).json({ error: 'Sign in with a verified account to continue.' });
       return;
     }
-    if (!PAYSTACK_SECRET_KEY || !PAYSTACK_SECRET_KEY.startsWith('sk_')) {
-      res.status(503).json({
-        error: 'Paystack secret key is not configured on the server. Add PAYSTACK_SECRET_KEY to environment secrets.',
-      });
-      return;
-    }
-
-    const { email, amountMinor, currency, reference, metadata } = req.body as {
-      email?: string;
-      amountMinor?: number;
-      currency?: string;
-      reference?: string;
-      metadata?: Record<string, unknown>;
-    };
-
-    if (!email || typeof email !== 'string' || !email.includes('@')) {
-      res.status(400).json({ error: 'A valid customer email is required.' });
-      return;
-    }
-    if (!amountMinor || typeof amountMinor !== 'number' || amountMinor < 100) {
-      res.status(400).json({ error: 'Amount must be at least 100 minor units.' });
-      return;
-    }
-    const allowedCurrencies = new Set(['NGN', 'GHS', 'KES', 'USD', 'ZAR']);
-    const normalizedCurrency = (currency || 'NGN').toUpperCase();
-    if (!allowedCurrencies.has(normalizedCurrency)) {
-      res.status(400).json({ error: 'Unsupported Paystack currency.' });
-      return;
-    }
-
-    try {
-      const response = await fetch('https://api.paystack.co/transaction/initialize', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          email,
-          amount: Math.round(amountMinor),
-          currency: normalizedCurrency,
-          reference,
-          callback_url: `${APP_URL}/client`,
-          metadata: metadata || {},
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok || !data?.status) {
-        res.status(response.status >= 400 ? response.status : 502).json({
-          error: data?.message || 'Unable to initialize Paystack transaction.',
-        });
-        return;
-      }
-      res.json({
-        authorizationUrl: data.data.authorization_url,
-        accessCode: data.data.access_code,
-        reference: data.data.reference,
-      });
-    } catch (error) {
-      console.error('Paystack initialize error:', error);
-      res.status(500).json({ error: 'Network error reaching Paystack.' });
-    }
+    res.status(403).json({
+      error: 'Automatic payment gateway checkout is disabled on TASKPAY.COM. Submit payments manually via /api/manual-payments/submit for administrator verification.',
+      manualVerificationOnly: true,
+    });
   });
 
   // Server-side Paystack transaction verification (requires verified Firebase user)
@@ -350,362 +330,54 @@ export function createApp() {
     }
   });
 
-  // Section access payment initialization (verified Firebase user; server-side Paystack only)
+  // Automatic section and academic payment checkout/verification are disabled.
+  // TASKPAY.COM enforces manual administrator verification for every payment.
   app.post('/api/section-payments/initialize', async (req, res) => {
     const caller = await verifyFirebaseBearerToken(req);
     if (!caller || !caller.emailVerified) {
-      res.status(401).json({ error: 'Sign in with a verified account to initialize section payment.' });
+      res.status(401).json({ error: 'Sign in with a verified account to continue.' });
       return;
     }
-    if (!PAYSTACK_SECRET_KEY || !PAYSTACK_SECRET_KEY.startsWith('sk_')) {
-      res.status(503).json({
-        error: 'Paystack is not configured on the server yet. Add PAYSTACK_SECRET_KEY in environment secrets or use manual reference submission.',
-      });
-      return;
-    }
-
-    const { email, amount, currency, reference, sectionId, sectionName, userId, paymentType, billingPeriod } =
-      req.body as {
-        email?: string;
-        amount?: number;
-        currency?: string;
-        reference?: string;
-        sectionId?: string;
-        sectionName?: string;
-        userId?: string;
-        paymentType?: string;
-        billingPeriod?: string;
-      };
-
-    if (!email || typeof email !== 'string' || !email.includes('@')) {
-      res.status(400).json({ error: 'A valid client email is required.' });
-      return;
-    }
-    const cleanRef = String(reference || '').trim();
-    if (!cleanRef || !/^[a-zA-Z0-9_-]{6,100}$/.test(cleanRef)) {
-      res.status(400).json({ error: 'Invalid transaction reference format.' });
-      return;
-    }
-    const cleanSectionId = String(sectionId || '').trim();
-    if (!cleanSectionId || !/^[a-zA-Z0-9_-]{2,80}$/.test(cleanSectionId)) {
-      res.status(400).json({ error: 'Valid section ID is required.' });
-      return;
-    }
-    const numericAmount = Number(amount);
-    if (!Number.isFinite(numericAmount) || numericAmount <= 0 || numericAmount > 10000000) {
-      res.status(400).json({ error: 'A valid positive payment amount is required.' });
-      return;
-    }
-    const amountMinor = Math.round(numericAmount * 100);
-    if (amountMinor < 100) {
-      res.status(400).json({ error: 'Payment amount must be at least 1.00 currency unit.' });
-      return;
-    }
-    const allowedCurrencies = new Set(['KES', 'USD', 'NGN', 'GHS', 'ZAR']);
-    const normalizedCurrency = String(currency || 'KES').toUpperCase();
-    if (!allowedCurrencies.has(normalizedCurrency)) {
-      res.status(400).json({ error: 'Unsupported Paystack currency.' });
-      return;
-    }
-
-    try {
-      const callbackUrl = `${APP_URL.replace(/\/$/, '')}/client?sectionPayRef=${encodeURIComponent(cleanRef)}&sectionId=${encodeURIComponent(cleanSectionId)}`;
-      const response = await fetch('https://api.paystack.co/transaction/initialize', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          email: email.trim().toLowerCase(),
-          amount: amountMinor,
-          currency: normalizedCurrency,
-          reference: cleanRef,
-          callback_url: callbackUrl,
-          metadata: {
-            purpose: 'section_access',
-            sectionId: cleanSectionId,
-            sectionName: String(sectionName || cleanSectionId).slice(0, 120),
-            userId: String(userId || '').slice(0, 128),
-            expectedAmount: numericAmount,
-            expectedCurrency: normalizedCurrency,
-            paymentType: String(paymentType || 'one_time'),
-            billingPeriod: String(billingPeriod || 'none'),
-          },
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok || !data?.status) {
-        res.status(response.status >= 400 ? response.status : 502).json({
-          error: data?.message || 'Unable to initialize Paystack section access payment.',
-        });
-        return;
-      }
-      res.json({
-        authorizationUrl: data.data.authorization_url,
-        accessCode: data.data.access_code,
-        reference: data.data.reference,
-      });
-    } catch (error) {
-      console.error('Section payment initialize error:', error);
-      res.status(500).json({ error: 'Network error reaching Paystack.' });
-    }
+    res.status(403).json({
+      error: 'Automatic section payment checkout is disabled on TASKPAY.COM. All payments require manual administrator verification.',
+      manualVerificationOnly: true,
+    });
   });
 
-  // Section access server-side verification (verified Firebase user; checks Paystack directly)
   app.post('/api/section-payments/verify', async (req, res) => {
     const caller = await verifyFirebaseBearerToken(req);
     if (!caller || !caller.emailVerified) {
-      res.status(401).json({ error: 'Authentication required to verify section payment.' });
+      res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    if (!PAYSTACK_SECRET_KEY || !PAYSTACK_SECRET_KEY.startsWith('sk_')) {
-      res.status(503).json({
-        error: 'Paystack secret key is not configured on the server.',
-      });
-      return;
-    }
-
-    const { reference, expectedAmount, expectedCurrency, sectionId, userId } = req.body as {
-      reference?: string;
-      expectedAmount?: number;
-      expectedCurrency?: string;
-      sectionId?: string;
-      userId?: string;
-    };
-
-    const cleanRef = String(reference || '').trim();
-    if (!cleanRef || !/^[a-zA-Z0-9_-]{4,100}$/.test(cleanRef)) {
-      res.status(400).json({ error: 'Invalid transaction reference format.' });
-      return;
-    }
-
-    try {
-      const response = await fetch(
-        `https://api.paystack.co/transaction/verify/${encodeURIComponent(cleanRef)}`,
-        {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`,
-          },
-        },
-      );
-      const data = await response.json();
-      if (!response.ok || !data?.status) {
-        res.status(response.status >= 400 ? response.status : 502).json({
-          error: data?.message || 'Paystack verification failed.',
-        });
-        return;
-      }
-
-      const tx = data.data || {};
-      const actualCurrency = String(tx.currency || '').toUpperCase();
-      const actualAmountMinor = Number(tx.amount || 0);
-      const expectedMinor = expectedAmount ? Math.round(Number(expectedAmount) * 100) : 0;
-      const currencyMatch = !expectedCurrency || actualCurrency === String(expectedCurrency).toUpperCase();
-      const amountMatch = expectedMinor <= 0 || actualAmountMinor >= expectedMinor;
-      const verified = tx.status === 'success' && currencyMatch && amountMatch;
-
-      const crypto = await import('crypto');
-      const receiptPayload = `${cleanRef}|${sectionId || ''}|${userId || ''}|${actualAmountMinor}|${actualCurrency}|${tx.status}`;
-      const receipt = verified
-        ? crypto.createHmac('sha256', PAYSTACK_SECRET_KEY).update(receiptPayload).digest('hex')
-        : '';
-
-      res.json({
-        verified,
-        status: verified ? 'verified' : tx.status === 'failed' || tx.status === 'abandoned' ? 'failed' : 'pending_verification',
-        gatewayStatus: String(tx.status || 'unknown'),
-        reference: String(tx.reference || cleanRef),
-        amountPaid: Number((actualAmountMinor / 100).toFixed(2)),
-        currency: actualCurrency,
-        paidAt: String(tx.paid_at || ''),
-        currencyMatch,
-        amountMatch,
-        receipt,
-      });
-    } catch (error) {
-      console.error('Section payment verify error:', error);
-      res.status(500).json({ error: 'Network error verifying payment with Paystack.' });
-    }
+    res.status(403).json({
+      error: 'Automatic payment verification is disabled on TASKPAY.COM. All payments must be personally verified and approved by an authorized administrator.',
+      manualVerificationOnly: true,
+    });
   });
 
-  // Academic Marketplace service payment initialization (verified Firebase user; server-side Paystack only)
   app.post('/api/academic-payments/initialize', async (req, res) => {
     const caller = await verifyFirebaseBearerToken(req);
     if (!caller || !caller.emailVerified) {
-      res.status(401).json({ error: 'Sign in with a verified account to pay for this service request.' });
+      res.status(401).json({ error: 'Sign in with a verified account to continue.' });
       return;
     }
-    if (!PAYSTACK_SECRET_KEY || !PAYSTACK_SECRET_KEY.startsWith('sk_')) {
-      res.status(503).json({
-        error: 'Paystack is not configured on the server yet. Add PAYSTACK_SECRET_KEY to environment secrets.',
-      });
-      return;
-    }
-
-    const { email, amount, currency, reference, requestId, serviceId, serviceName, userId } =
-      req.body as {
-        email?: string;
-        amount?: number;
-        currency?: string;
-        reference?: string;
-        requestId?: string;
-        serviceId?: string;
-        serviceName?: string;
-        userId?: string;
-      };
-
-    if (!email || typeof email !== 'string' || !email.includes('@')) {
-      res.status(400).json({ error: 'A valid client email is required.' });
-      return;
-    }
-    const cleanRef = String(reference || '').trim();
-    if (!cleanRef || !/^[a-zA-Z0-9_-]{6,100}$/.test(cleanRef)) {
-      res.status(400).json({ error: 'Invalid transaction reference format.' });
-      return;
-    }
-    const cleanReqId = String(requestId || '').trim();
-    if (!cleanReqId || !/^[a-zA-Z0-9_-]{4,100}$/.test(cleanReqId)) {
-      res.status(400).json({ error: 'Valid service request ID is required.' });
-      return;
-    }
-    const numericAmount = Number(amount);
-    if (!Number.isFinite(numericAmount) || numericAmount <= 0 || numericAmount > 10000000) {
-      res.status(400).json({ error: 'A valid positive payment amount is required.' });
-      return;
-    }
-    const amountMinor = Math.round(numericAmount * 100);
-    if (amountMinor < 100) {
-      res.status(400).json({ error: 'Payment amount must be at least 1.00 currency unit.' });
-      return;
-    }
-    const allowedCurrencies = new Set(['KES', 'USD', 'NGN', 'GHS', 'ZAR']);
-    const normalizedCurrency = String(currency || 'KES').toUpperCase();
-    if (!allowedCurrencies.has(normalizedCurrency)) {
-      res.status(400).json({ error: 'Unsupported Paystack currency.' });
-      return;
-    }
-
-    try {
-      const callbackUrl = `${APP_URL.replace(/\/$/, '')}/client?academicPayRef=${encodeURIComponent(cleanRef)}&requestId=${encodeURIComponent(cleanReqId)}`;
-      const response = await fetch('https://api.paystack.co/transaction/initialize', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          email: email.trim().toLowerCase(),
-          amount: amountMinor,
-          currency: normalizedCurrency,
-          reference: cleanRef,
-          callback_url: callbackUrl,
-          metadata: {
-            purpose: 'academic_service_request',
-            requestId: cleanReqId,
-            serviceId: String(serviceId || '').slice(0, 128),
-            serviceName: String(serviceName || 'Academic Service').slice(0, 120),
-            userId: String(userId || '').slice(0, 128),
-            expectedAmount: numericAmount,
-            expectedCurrency: normalizedCurrency,
-          },
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok || !data?.status) {
-        res.status(response.status >= 400 ? response.status : 502).json({
-          error: data?.message || 'Unable to initialize Paystack payment for this service request.',
-        });
-        return;
-      }
-      res.json({
-        authorizationUrl: data.data.authorization_url,
-        accessCode: data.data.access_code,
-        reference: data.data.reference,
-      });
-    } catch (error) {
-      console.error('Academic payment initialize error:', error);
-      res.status(500).json({ error: 'Network error reaching Paystack.' });
-    }
+    res.status(403).json({
+      error: 'Automatic academic service payment checkout is disabled on TASKPAY.COM. All payments require manual administrator verification.',
+      manualVerificationOnly: true,
+    });
   });
 
-  // Academic Marketplace service payment verification (verified Firebase user; server-side Paystack only)
   app.post('/api/academic-payments/verify', async (req, res) => {
     const caller = await verifyFirebaseBearerToken(req);
     if (!caller || !caller.emailVerified) {
-      res.status(401).json({ error: 'Authentication required to verify this service payment.' });
+      res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    if (!PAYSTACK_SECRET_KEY || !PAYSTACK_SECRET_KEY.startsWith('sk_')) {
-      res.status(503).json({
-        error: 'Paystack secret key is not configured on the server.',
-      });
-      return;
-    }
-
-    const { reference, expectedAmount, expectedCurrency, requestId, userId } = req.body as {
-      reference?: string;
-      expectedAmount?: number;
-      expectedCurrency?: string;
-      requestId?: string;
-      userId?: string;
-    };
-
-    const cleanRef = String(reference || '').trim();
-    if (!cleanRef || !/^[a-zA-Z0-9_-]{4,100}$/.test(cleanRef)) {
-      res.status(400).json({ error: 'Invalid transaction reference format.' });
-      return;
-    }
-
-    try {
-      const response = await fetch(
-        `https://api.paystack.co/transaction/verify/${encodeURIComponent(cleanRef)}`,
-        {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`,
-          },
-        },
-      );
-      const data = await response.json();
-      if (!response.ok || !data?.status) {
-        res.status(response.status >= 400 ? response.status : 502).json({
-          error: data?.message || 'Paystack verification failed.',
-        });
-        return;
-      }
-
-      const tx = data.data || {};
-      const actualCurrency = String(tx.currency || '').toUpperCase();
-      const actualAmountMinor = Number(tx.amount || 0);
-      const expectedMinor = expectedAmount ? Math.round(Number(expectedAmount) * 100) : 0;
-      const currencyMatch = !expectedCurrency || actualCurrency === String(expectedCurrency).toUpperCase();
-      const amountMatch = expectedMinor <= 0 || actualAmountMinor >= expectedMinor;
-      const verified = tx.status === 'success' && currencyMatch && amountMatch;
-
-      const crypto = await import('crypto');
-      const receiptPayload = `${cleanRef}|${requestId || ''}|${userId || ''}|${actualAmountMinor}|${actualCurrency}|${tx.status}`;
-      const receipt = verified
-        ? crypto.createHmac('sha256', PAYSTACK_SECRET_KEY).update(receiptPayload).digest('hex')
-        : '';
-
-      res.json({
-        verified,
-        status: verified ? 'verified' : tx.status === 'failed' || tx.status === 'abandoned' ? 'failed' : 'pending_verification',
-        gatewayStatus: String(tx.status || 'unknown'),
-        reference: String(tx.reference || cleanRef),
-        amountPaid: Number((actualAmountMinor / 100).toFixed(2)),
-        currency: actualCurrency,
-        paidAt: String(tx.paid_at || ''),
-        currencyMatch,
-        amountMatch,
-        receipt,
-      });
-    } catch (error) {
-      console.error('Academic payment verify error:', error);
-      res.status(500).json({ error: 'Network error verifying transaction with Paystack.' });
-    }
+    res.status(403).json({
+      error: 'Automatic payment verification is disabled on TASKPAY.COM. All payments must be personally verified and approved by an authorized administrator.',
+      manualVerificationOnly: true,
+    });
   });
 
   // Paystack webhook signature verification endpoint (uses raw request body)
@@ -735,19 +407,135 @@ export function createApp() {
     const eventBody = req.body as {
       event?: string;
       data?: {
+        id?: number | string;
         reference?: string;
         amount?: number;
         currency?: string;
         status?: string;
-        metadata?: { purpose?: string };
+        channel?: string;
+        paid_at?: string;
+        customer?: { email?: string };
+        metadata?: {
+          purpose?: string;
+          userId?: string;
+          requestId?: string;
+          sectionId?: string;
+          expectedAmount?: number;
+        };
       };
     };
     const activationHook = recordWebhookPaymentIfMonthlyActivation(eventBody);
+
+    let pgConfigured = false;
+    let pgRecorded = false;
+    let pgDuplicate = false;
+    let pgPaymentRecordId: string | null = null;
+
+    if (isDatabaseConfigured()) {
+      pgConfigured = true;
+      const eventType = String(eventBody?.event || 'unknown');
+      const tx = eventBody?.data || {};
+      const reference = String(tx.reference || '').trim();
+      const txStatus = String(tx.status || 'unknown').toLowerCase();
+      const txCurrency = String(tx.currency || '').trim().toUpperCase();
+      const txAmountMinor = Math.round(Number(tx.amount || 0));
+      const txMeta = tx.metadata || {};
+      const firebaseUid = typeof txMeta.userId === 'string' ? txMeta.userId.trim() : '';
+
+      try {
+        if (
+          eventType === 'charge.success' &&
+          txStatus === 'success' &&
+          reference &&
+          firebaseUid &&
+          txAmountMinor > 0 &&
+          new Set(['KES', 'USD', 'NGN', 'GHS', 'ZAR']).has(txCurrency)
+        ) {
+          const rawPurpose = String(txMeta.purpose || '').trim().toLowerCase();
+          const normalizedPurpose =
+            rawPurpose === 'monthly_activation' || rawPurpose === 'account_activation' || rawPurpose === 'activation_fee'
+              ? 'monthly_activation'
+              : rawPurpose === 'section_access'
+                ? 'section_access'
+                : rawPurpose === 'academic_service_request' || rawPurpose === 'academic_service'
+                  ? 'academic_service'
+                  : rawPurpose === 'subscription'
+                    ? 'subscription'
+                    : 'deposit';
+
+          const expectedAmountMinor =
+            typeof txMeta.expectedAmount === 'number' && txMeta.expectedAmount > 0
+              ? Math.round(txMeta.expectedAmount * 100)
+              : txAmountMinor;
+
+          const paidAtDate = tx.paid_at ? new Date(tx.paid_at) : new Date();
+          const pgResult = await processVerifiedPaystackTransactionInPg({
+            firebaseUid,
+            clientEmail: String(tx.customer?.email || '').trim().toLowerCase(),
+            purpose: normalizedPurpose,
+            purposeRefId: txMeta.requestId || txMeta.sectionId || null,
+            providerReference: reference,
+            providerTransactionId: tx.id !== undefined ? String(tx.id) : null,
+            providerChannel: tx.channel || null,
+            providerStatus: txStatus,
+            amountExpectedMinor: expectedAmountMinor,
+            amountPaidMinor: txAmountMinor,
+            currency: txCurrency,
+            paidAt: Number.isNaN(paidAtDate.getTime()) ? new Date() : paidAtDate,
+            eventType,
+            eventSource: 'webhook',
+            signatureVerified: true,
+            rawEventPayload: {
+              event: eventType,
+              reference,
+              amount: txAmountMinor,
+              currency: txCurrency,
+              status: txStatus,
+              channel: tx.channel || null,
+              paid_at: tx.paid_at || null,
+            },
+            actorUid: 'paystack_webhook',
+            actorEmail: 'webhook@paystack.local',
+            actorRole: 'webhook',
+            enforceOwnerUid: false,
+            metadata: {
+              purpose: rawPurpose || normalizedPurpose,
+            },
+          });
+
+          pgRecorded = !pgResult.duplicate && !pgResult.inProgress;
+          pgDuplicate = pgResult.duplicate;
+          pgPaymentRecordId = pgResult.paymentRecordId || null;
+        } else {
+          const eventRes = await recordProviderEventOnlyInPg({
+            eventType,
+            providerReference: reference || null,
+            providerStatus: txStatus,
+            signatureVerified: true,
+            payload: {
+              event: eventType,
+              reference: reference || null,
+              status: txStatus,
+              currency: txCurrency || null,
+            },
+          });
+          pgDuplicate = eventRes.duplicate;
+        }
+      } catch {
+        // Return 500 so Paystack retries webhook delivery when DB is temporarily unavailable
+        res.status(500).json({ error: 'Unable to persist verified webhook event to PostgreSQL. Retry requested.' });
+        return;
+      }
+    }
+
     res.json({
       received: true,
       event: String(eventBody?.event || 'unknown'),
-      duplicate: activationHook.duplicate,
+      duplicate: activationHook.duplicate || pgDuplicate,
       activationRecorded: activationHook.recorded,
+      pgConfigured,
+      pgRecorded,
+      pgPaymentRecordId,
     });
   });
 

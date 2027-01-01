@@ -71,6 +71,8 @@ export function recordWebhookPaymentIfMonthlyActivation(eventBody: {
 export function registerMembershipAndReferralRoutes(app: Express) {
   app.get('/api/membership/status', (_req: Request, res: Response) => {
     res.json({
+      manualVerificationOnly: true,
+      autoApprovalEnabled: false,
       paystackConfigured: Boolean(PAYSTACK_SECRET_KEY && PAYSTACK_SECRET_KEY.startsWith('sk_')),
       mode: PAYSTACK_SECRET_KEY.startsWith('sk_live_')
         ? 'live'
@@ -83,193 +85,39 @@ export function registerMembershipAndReferralRoutes(app: Express) {
       defaultMonthlyFee: 96,
       defaultCurrency: 'KES',
       billingRule: 'calendar_month',
-      mpesaCollectionsStatus: PAYSTACK_SECRET_KEY.startsWith('sk_live_')
-        ? 'requires_paystack_kenya_verification'
-        : 'unconfigured',
-      mpesaTransfersStatus: 'requires_paystack_live_approval',
+      mpesaCollectionsStatus: 'manual_admin_verification_only',
+      mpesaTransfersStatus: 'requires_manual_admin_payout',
       persistentWebhookIdempotency: false,
-      note: 'Webhook idempotency uses in-memory storage in standalone Express; enable persistent Firestore idempotency via Cloud Functions or Admin SDK on a user-owned project.',
+      note: 'All TASKPAY.COM payments require manual administrator verification and approval. Automatic payment gateway checkout and approval are disabled.',
     });
   });
 
-  // Initialize Monthly Activation payment on trusted backend (NEVER trusts client-submitted paid flag)
+  // Automatic payment checkout is intentionally disabled.
+  // TASKPAY.COM enforces manual administrator verification for every payment.
   app.post('/api/membership/initialize-payment', async (req: Request, res: Response) => {
     const caller = await verifyBearerToken(req);
     if (!caller || !caller.emailVerified) {
-      res.status(401).json({ error: 'Sign in with a verified account to initialize activation payment.' });
+      res.status(401).json({ error: 'Sign in with a verified account to continue.' });
       return;
     }
-    if (!PAYSTACK_SECRET_KEY || !PAYSTACK_SECRET_KEY.startsWith('sk_')) {
-      res.status(503).json({
-        error: 'Paystack is not configured on the server yet. Configure PAYSTACK_SECRET_KEY to enable live checkout.',
-      });
-      return;
-    }
-
-    const { amount, currency, billingPeriodKey, reference } = req.body as {
-      amount?: number;
-      currency?: string;
-      billingPeriodKey?: string;
-      reference?: string;
-    };
-
-    const numericAmount = Number(amount);
-    if (!Number.isFinite(numericAmount) || numericAmount < 1 || numericAmount > 1000000) {
-      res.status(400).json({ error: 'A valid activation fee amount is required.' });
-      return;
-    }
-    const allowedCurrencies = new Set(['KES', 'USD', 'NGN', 'GHS', 'ZAR']);
-    const normalizedCurrency = String(currency || 'KES').toUpperCase();
-    if (!allowedCurrencies.has(normalizedCurrency)) {
-      res.status(400).json({ error: 'Unsupported payment currency.' });
-      return;
-    }
-    const cleanPeriod = String(billingPeriodKey || billingPeriodKeyFromDate(new Date())).trim();
-    if (!/^\d{4}-\d{2}$/.test(cleanPeriod)) {
-      res.status(400).json({ error: 'Invalid billing period format (expected YYYY-MM).' });
-      return;
-    }
-    const cleanRef = String(reference || `TPACT-${cleanPeriod.replace('-', '')}-${caller.uid.slice(0, 8)}-${Date.now().toString(36).toUpperCase()}`)
-      .trim()
-      .replace(/[^a-zA-Z0-9_-]/g, '');
-
-    try {
-      const callbackUrl = `${APP_URL.replace(/\/$/, '')}/client?activationPayRef=${encodeURIComponent(cleanRef)}`;
-      const response = await fetch('https://api.paystack.co/transaction/initialize', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${PAYSTACK_SECRET_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          email: caller.email,
-          amount: Math.round(numericAmount * 100),
-          currency: normalizedCurrency,
-          reference: cleanRef,
-          callback_url: callbackUrl,
-          metadata: {
-            purpose: 'monthly_activation',
-            userId: caller.uid,
-            billingPeriodKey: cleanPeriod,
-            expectedAmount: numericAmount,
-            expectedCurrency: normalizedCurrency,
-          },
-        }),
-      });
-      const data = await response.json();
-      if (!response.ok || !data?.status) {
-        res.status(response.status >= 400 ? response.status : 502).json({
-          error: data?.message || 'Unable to initialize Paystack activation checkout.',
-        });
-        return;
-      }
-      res.json({
-        authorizationUrl: data.data.authorization_url,
-        accessCode: data.data.access_code,
-        reference: data.data.reference,
-        billingPeriodKey: cleanPeriod,
-      });
-    } catch {
-      res.status(500).json({ error: 'Network error reaching Paystack.' });
-    }
+    res.status(403).json({
+      error: 'Automatic payment gateway checkout is disabled on TASKPAY.COM. All payments must be submitted via /api/manual-payments/submit and verified manually by an authorized administrator.',
+      manualVerificationOnly: true,
+    });
   });
 
-  // Verify Monthly Activation payment directly with Paystack & issue exact calendar-month receipt
+  // Automatic payment-triggered activation is intentionally disabled.
+  // TASKPAY.COM enforces manual administrator verification for every payment.
   app.post('/api/membership/verify-payment', async (req: Request, res: Response) => {
     const caller = await verifyBearerToken(req);
     if (!caller || !caller.emailVerified) {
-      res.status(401).json({ error: 'Authentication required to verify payment.' });
+      res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    if (!PAYSTACK_SECRET_KEY || !PAYSTACK_SECRET_KEY.startsWith('sk_')) {
-      res.status(503).json({
-        error: 'Paystack secret key is not configured on the server.',
-      });
-      return;
-    }
-
-    const { reference, expectedAmount, expectedCurrency, billingPeriodKey } = req.body as {
-      reference?: string;
-      expectedAmount?: number;
-      expectedCurrency?: string;
-      billingPeriodKey?: string;
-    };
-
-    const cleanRef = String(reference || '').trim();
-    if (!cleanRef || !/^[a-zA-Z0-9_-]{6,100}$/.test(cleanRef)) {
-      res.status(400).json({ error: 'Invalid payment reference format.' });
-      return;
-    }
-
-    try {
-      const response = await fetch(
-        `https://api.paystack.co/transaction/verify/${encodeURIComponent(cleanRef)}`,
-        {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${PAYSTACK_SECRET_KEY}` },
-        },
-      );
-      const data = await response.json();
-      if (!response.ok || !data?.status) {
-        res.status(response.status >= 400 ? response.status : 502).json({
-          error: data?.message || 'Paystack verification failed.',
-        });
-        return;
-      }
-
-      const tx = data.data || {};
-      const actualCurrency = String(tx.currency || '').toUpperCase();
-      const actualAmountMinor = Number(tx.amount || 0);
-      const expCurrency = String(expectedCurrency || 'KES').toUpperCase();
-      const expMinor = Math.round(Number(expectedAmount || 0) * 100);
-      const metaUserId = String(tx.metadata?.userId || '');
-
-      const currencyMatch = actualCurrency === expCurrency;
-      const amountMatch = expMinor > 0 ? actualAmountMinor >= expMinor : actualAmountMinor > 0;
-      const ownerMatch = !metaUserId || metaUserId === caller.uid;
-      const isSuccess = tx.status === 'success' && currencyMatch && amountMatch && ownerMatch;
-
-      const paidAt = tx.paid_at ? new Date(tx.paid_at) : new Date();
-      const periodEnd = addCalendarMonthUtc(paidAt);
-      const periodKey = String(billingPeriodKey || tx.metadata?.billingPeriodKey || billingPeriodKeyFromDate(paidAt));
-
-      const receiptPayload = `${cleanRef}|${caller.uid}|${periodKey}|${actualAmountMinor}|${actualCurrency}|${tx.status}`;
-      const receiptHash = isSuccess
-        ? crypto.createHmac('sha256', RECEIPT_SECRET).update(receiptPayload).digest('hex')
-        : '';
-
-      if (isSuccess) {
-        processedPaymentRefs.set(cleanRef, {
-          status: 'success',
-          amountMinor: actualAmountMinor,
-          currency: actualCurrency,
-          atIso: paidAt.toISOString(),
-        });
-      }
-
-      res.json({
-        verified: isSuccess,
-        status: isSuccess
-          ? 'verified'
-          : tx.status === 'failed' || tx.status === 'abandoned'
-            ? 'failed'
-            : 'pending_verification',
-        gatewayStatus: String(tx.status || 'unknown'),
-        reference: String(tx.reference || cleanRef),
-        amountPaid: Number((actualAmountMinor / 100).toFixed(2)),
-        currency: actualCurrency,
-        paidAtIso: paidAt.toISOString(),
-        periodStartIso: paidAt.toISOString(),
-        periodEndIso: periodEnd.toISOString(),
-        billingPeriodKey: periodKey,
-        currencyMatch,
-        amountMatch,
-        ownerMatch,
-        receiptHash,
-      });
-    } catch {
-      res.status(500).json({ error: 'Network error verifying activation payment.' });
-    }
+    res.status(403).json({
+      error: 'Automatic payment approval is disabled on TASKPAY.COM. Submit your manual payment reference and evidence via /api/manual-payments/submit for administrator verification.',
+      manualVerificationOnly: true,
+    });
   });
 
   // Server helper to compute calendar-month period for renewals/admin checks

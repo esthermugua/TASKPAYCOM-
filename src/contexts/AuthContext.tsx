@@ -136,6 +136,44 @@ async function writeAuthLogSafe(params: {
   }
 }
 
+interface RegistrationDraft {
+  fullName?: string;
+  phone?: string;
+  username?: string;
+  country?: string;
+  acceptedTerms?: boolean;
+  referralCode?: string;
+}
+
+async function reportRegistrationProfileIssue(
+  user: FirebaseUser,
+  stage: string,
+  err: unknown,
+): Promise<void> {
+  try {
+    const token = await user.getIdToken();
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code || 'unknown')
+        : 'error';
+    const message = err instanceof Error ? err.message : String(err);
+    await fetch('/api/registration/report-issue', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        stage: stage.slice(0, 60),
+        code: code.slice(0, 80),
+        message: message.slice(0, 300),
+      }),
+    });
+  } catch {
+    // Non-blocking best-effort server log
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
@@ -205,8 +243,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     );
   };
 
-  const formatProfilePermissionError = (uid: string): string =>
-    `Database permission denied for your user profile (users/${uid}) on project ${ACTIVE_FIREBASE_PROJECT_ID} (database: ${ACTIVE_FIRESTORE_DATABASE_ID}). Ensure the latest firestore.rules are deployed to this database and Vercel VITE_FIREBASE_* variables match.`;
+  const formatProfilePermissionError = (
+    uid: string,
+    operation: 'GET' | 'CREATE' | 'UPDATE' | 'LISTEN' = 'GET',
+    rawErr?: unknown,
+  ): string => {
+    const code =
+      rawErr && typeof rawErr === 'object' && 'code' in rawErr
+        ? String((rawErr as { code?: unknown }).code || '')
+        : '';
+    const detail = code ? ` [${code}]` : '';
+    return `Database permission denied (${operation}${detail}) for your user profile (users/${uid}) on project ${ACTIVE_FIREBASE_PROJECT_ID} (database: ${ACTIVE_FIRESTORE_DATABASE_ID}). Ensure the latest firestore.rules are deployed to this database and Vercel VITE_FIREBASE_* variables match.`;
+  };
 
   const ensureValidIdToken = useCallback(async (user: FirebaseUser, forceRefresh = false) => {
     try {
@@ -224,7 +272,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const createMissingProfileSafely = useCallback(
-    async (user: FirebaseUser): Promise<'created' | 'exists' | 'permission-denied'> => {
+    async (
+      user: FirebaseUser,
+      explicitDraft?: RegistrationDraft,
+    ): Promise<'created' | 'exists' | 'permission-denied'> => {
       const email = (user.email || '').trim().toLowerCase();
       const isVerified = user.emailVerified === true;
       const isBootstrappedOwner =
@@ -264,27 +315,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         ? DEFAULT_ROLE_PERMISSIONS.super_admin
         : pendingInvite?.permissions || [];
 
-      let savedDraft: {
-        fullName?: string;
-        username?: string;
-        country?: string;
-        acceptedTerms?: boolean;
-        referralCode?: string;
-      } | null = null;
-      try {
-        const rawDraft = window.localStorage.getItem(`taskpaycom_reg_draft_${user.uid}`);
-        if (rawDraft) {
-          savedDraft = JSON.parse(rawDraft) as {
-            fullName?: string;
-            username?: string;
-            country?: string;
-            acceptedTerms?: boolean;
-            referralCode?: string;
-          };
+      let savedDraft: RegistrationDraft | null = explicitDraft || null;
+      if (!savedDraft) {
+        try {
+          const rawDraft = window.localStorage.getItem(`taskpaycom_reg_draft_${user.uid}`);
+          if (rawDraft) {
+            savedDraft = JSON.parse(rawDraft) as RegistrationDraft;
+          }
+        } catch {
+          savedDraft = null;
         }
-      } catch {
-        savedDraft = null;
       }
+
+      const nowIso = new Date().toISOString();
+      const cleanPhone = (savedDraft?.phone || '').trim().slice(0, 40);
+      const cleanRef = savedDraft?.referralCode ? normalizeReferralCode(savedDraft.referralCode) : '';
 
       const payload: Record<string, unknown> = {
         uid: user.uid,
@@ -304,6 +349,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           ? {
               approvalStatus: 'pending',
               accountLifecycleStatus: 'pending_activation',
+              registrationSubmittedAt: explicitDraft ? nowIso : '',
+              ...(cleanPhone ? { contactPhone: cleanPhone } : {}),
+              ...(savedDraft?.acceptedTerms
+                ? {
+                    termsAccepted: true,
+                    privacyAccepted: true,
+                    termsAcceptedAt: nowIso,
+                    privacyAcceptedAt: nowIso,
+                    termsVersion: 'TP-GEN-001',
+                    privacyVersion: 'TP-GEN-002',
+                  }
+                : {}),
+              ...(cleanRef ? { referralCodeUsed: cleanRef.slice(0, 32) } : {}),
+              registrationHistory: [
+                {
+                  id: makeId('rh'),
+                  stage: explicitDraft ? 'registered' : 'recovered',
+                  title: explicitDraft
+                    ? 'Client account registered'
+                    : 'Missing client profile recovered',
+                  detail: explicitDraft
+                    ? 'Account created and initial client profile saved to Firestore.'
+                    : 'Profile document was missing and safely initialized from Firebase Authentication without overwriting existing data.',
+                  actorEmail: email || 'system',
+                  timestampIso: nowIso,
+                },
+              ],
             }
           : {}),
         tier: 'starter',
@@ -324,6 +396,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
+
+      if (initialRole === 'client' && !explicitDraft) {
+        delete payload.registrationSubmittedAt;
+      }
 
       // Final server existence check immediately prior to create to prevent overwriting an existing profile
       try {
@@ -378,6 +454,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             displayName: payload.displayName,
             role: initialRole,
             status: initialRole === 'client' ? 'pending' : 'active',
+            emailVerified: isVerified,
             onboardingComplete: initialRole !== 'client',
             ...(initialRole === 'client'
               ? {
@@ -399,12 +476,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           try {
             await setDoc(userRef, corePayload);
           } catch (thirdErr) {
+            void reportRegistrationProfileIssue(user, 'profile_create_core', thirdErr);
             if (isPermissionDeniedError(thirdErr)) {
               logFirestoreIssue(thirdErr, OperationType.CREATE, `users/${user.uid}`);
               return 'permission-denied';
             }
             throw thirdErr;
           }
+        }
+      }
+
+      // Persist initial private contact phone right away so it is never trapped in one browser's localStorage
+      if (initialRole === 'client' && cleanPhone && email) {
+        try {
+          const privateRef = doc(db, 'users', user.uid, 'private', 'profile');
+          const privSnap = await getDocFromServer(privateRef);
+          if (!privSnap.exists()) {
+            await setDoc(privateRef, {
+              uid: user.uid,
+              email: email.slice(0, 160),
+              phone: cleanPhone.slice(0, 30),
+              payoutMethod: 'bank',
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (privErr) {
+          console.warn('Initial private profile phone write skipped:', privErr);
         }
       }
 
@@ -622,7 +719,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           logFirestoreIssue(error, OperationType.GET, `users/${user.uid}`);
           if (!latestKnownProfileRef.current) {
             if (isPermissionDeniedError(error)) {
-              setAuthError(formatProfilePermissionError(user.uid));
+              setAuthError(formatProfilePermissionError(user.uid, 'LISTEN', error));
             } else {
               setAuthError(
                 `Unable to load your account profile (users/${user.uid}) right now. Click Retry Account Sync to try again.`,
@@ -664,7 +761,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               } catch (retryErr) {
                 logFirestoreIssue(retryErr, OperationType.GET, `users/${user.uid}`);
                 if (isPermissionDeniedError(retryErr)) {
-                  setAuthError(formatProfilePermissionError(user.uid));
+                  setAuthError(formatProfilePermissionError(user.uid, 'GET', retryErr));
                 } else {
                   setAuthError(
                     `Unable to read your account profile (users/${user.uid}). Click Retry Account Sync to try again.`,
@@ -675,7 +772,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               }
             } else {
               logFirestoreIssue(readErr, OperationType.GET, `users/${user.uid}`);
-              setAuthError(formatProfilePermissionError(user.uid));
+              setAuthError(formatProfilePermissionError(user.uid, 'GET', readErr));
               setAuthReady(true);
               return;
             }
@@ -729,7 +826,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           } catch (createErr) {
             logFirestoreIssue(createErr, OperationType.CREATE, `users/${user.uid}`);
             if (isPermissionDeniedError(createErr)) {
-              setAuthError(formatProfilePermissionError(user.uid));
+              setAuthError(formatProfilePermissionError(user.uid, 'CREATE', createErr));
             } else {
               setAuthError(
                 'Unable to complete initial profile recovery right now. No duplicate account was created — click Retry Account Sync.',
@@ -741,7 +838,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (seq !== sessionSeqRef.current) return;
 
           if (createOutcome === 'permission-denied') {
-            setAuthError(formatProfilePermissionError(user.uid));
+            setAuthError(formatProfilePermissionError(user.uid, 'CREATE'));
             setAuthReady(true);
             return;
           }
@@ -852,6 +949,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setPrivateProfile(null);
           setProfileLoading(false);
           setAuthReady(true);
+
+          // Safely ensure unverified email/password accounts still have a pending users/{uid}
+          // profile in Firestore so administrators can see every registered client across devices.
+          // Does NOT bypass email verification gate (App.tsx still holds them at AccountStatusGate).
+          void (async () => {
+            try {
+              const userRef = doc(db, 'users', user.uid);
+              const snap = await getDocFromServer(userRef);
+              if (!snap.exists()) {
+                const outcome = await createMissingProfileSafely(user);
+                if (outcome === 'permission-denied') {
+                  setAuthError(
+                    'Your login account is created, but your registration profile could not be saved yet. Please verify your email and click Refresh status so no duplicate account is created.',
+                  );
+                }
+              }
+            } catch (err) {
+              void reportRegistrationProfileIssue(user, 'unverified_profile_recovery', err);
+            }
+          })();
           return;
         }
 
@@ -939,23 +1056,53 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const cleanEmail = params.email.trim().toLowerCase();
         const cred = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
         await updateProfile(cred.user, { displayName: params.fullName.trim().slice(0, 100) });
-        // Persist non-sensitive onboarding draft only (NEVER store passwords)
+
+        const explicitDraft: RegistrationDraft = {
+          fullName: params.fullName.trim().slice(0, 100),
+          phone: params.phone.trim().slice(0, 30),
+          country: params.country.trim().slice(0, 80),
+          username: params.username.trim().replace(/^@/, '').toLowerCase().slice(0, 40),
+          acceptedTerms: Boolean(params.acceptedTerms),
+          referralCode: params.referralCode ? normalizeReferralCode(params.referralCode) : undefined,
+        };
+
+        // Persist non-sensitive onboarding draft as a backup only (NEVER store passwords)
         try {
           window.localStorage.setItem(
             `taskpaycom_reg_draft_${cred.user.uid}`,
-            JSON.stringify({
-              fullName: params.fullName.trim().slice(0, 100),
-              phone: params.phone.trim().slice(0, 30),
-              country: params.country.trim().slice(0, 80),
-              username: params.username.trim().replace(/^@/, '').toLowerCase().slice(0, 40),
-              acceptedTerms: Boolean(params.acceptedTerms),
-              referralCode: params.referralCode ? normalizeReferralCode(params.referralCode) : undefined,
-            }),
+            JSON.stringify(explicitDraft),
           );
         } catch {
           // Ignore storage quota issues gracefully
         }
-        await sendEmailVerification(cred.user);
+
+        // Immediately create the real users/{uid} + private/profile records in Firestore
+        let profileSaved = false;
+        try {
+          const outcome = await createMissingProfileSafely(cred.user, explicitDraft);
+          profileSaved = outcome === 'created' || outcome === 'exists';
+          if (outcome === 'permission-denied') {
+            setAuthError(
+              'Your login account was created, so do NOT register again. However, saving your registration profile was blocked by database permissions. Please open your verification email and click Refresh status to complete setup.',
+            );
+          }
+        } catch (profileErr) {
+          void reportRegistrationProfileIssue(cred.user, 'signup_profile_create', profileErr);
+          setAuthError(
+            'Your login account was created (do NOT create a duplicate account), but saving your profile encountered an error. Open your verification email and click Refresh status to finish setup.',
+          );
+        }
+
+        try {
+          await sendEmailVerification(cred.user);
+        } catch (verifyErr) {
+          void reportRegistrationProfileIssue(cred.user, 'send_email_verification', verifyErr);
+          if (profileSaved) {
+            setAuthError(
+              'Your account and profile were created, but we could not send the verification email yet. Click Resend verification email on the next screen.',
+            );
+          }
+        }
         return true;
       } catch (error) {
         const err = error as { code?: string; message?: string };
@@ -973,7 +1120,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSigningIn(false);
       }
     },
-    [],
+    [createMissingProfileSafely],
   );
 
   const resendVerificationEmail = useCallback(async (): Promise<boolean> => {
@@ -1155,19 +1302,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setFirebaseUser(refreshed);
       if (refreshed.emailVerified) {
         await loadAndRecoverUserProfile(refreshed, { forceTokenRefresh: true });
+      } else {
+        const userRef = doc(db, 'users', refreshed.uid);
+        const snap = await getDocFromServer(userRef);
+        if (!snap.exists()) {
+          const outcome = await createMissingProfileSafely(refreshed);
+          if (outcome === 'permission-denied') {
+            setAuthError(formatProfilePermissionError(refreshed.uid, 'CREATE'));
+          } else {
+            setAuthError(null);
+          }
+        }
       }
     } catch (err) {
       logFirestoreIssue(err, OperationType.GET, `users/${auth.currentUser?.uid || 'unknown'}`);
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('Missing or insufficient permissions') && auth.currentUser) {
-        setAuthError(formatProfilePermissionError(auth.currentUser.uid));
+        setAuthError(formatProfilePermissionError(auth.currentUser.uid, 'GET', err));
       } else {
         setAuthError('Unable to synchronize your account profile right now. Please try again.');
       }
     } finally {
       setProfileLoading(false);
     }
-  }, [loadAndRecoverUserProfile, logFirestoreIssue]);
+  }, [createMissingProfileSafely, loadAndRecoverUserProfile, logFirestoreIssue]);
 
   const isVerifiedOwner =
     !!firebaseUser &&

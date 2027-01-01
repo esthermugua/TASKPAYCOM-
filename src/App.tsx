@@ -75,6 +75,7 @@ import { CreditCard, LogOut } from 'lucide-react';
 import type { ClientRestrictionRecord } from './types/compliance';
 import type { ClientMembershipRecord, MembershipSettings } from './types/membershipReferral';
 import { FinanceControlCentre } from './components/admin/FinanceControlCentre';
+import { ManualPaymentsAdmin } from './components/admin/ManualPaymentsAdmin';
 import { CommercialControl } from './components/admin/CommercialControl';
 import { CommsAndSupport } from './components/admin/CommsAndSupport';
 import { PlatformControlSuite } from './components/admin/PlatformControlSuite';
@@ -819,6 +820,7 @@ function AppInner() {
           )}
 
           {/* FINANCE */}
+          {adminTab === 'manual_payments' && <ManualPaymentsAdmin onToast={showToast} />}
           {(adminTab === 'finance' ||
             adminTab === 'paystack' ||
             adminTab === 'wallets' ||
@@ -1147,10 +1149,10 @@ function AppInner() {
           <div className="mb-5 rounded-2xl bg-amber-500/12 border border-amber-500/35 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="text-xs text-amber-100">
               <p className="font-bold">
-                Monthly Account Activation {membershipBanner.status === 'EXPIRED' ? 'Expired' : 'Required'} · {membershipBanner.settings.currency} {membershipBanner.settings.monthlyFee} / calendar month
+                Account Activation / Renewal {membershipBanner.status === 'EXPIRED' ? 'Expired' : 'Required'} · {membershipBanner.settings.currency} {membershipBanner.settings.monthlyFee}
               </p>
               <p className="text-amber-200/80 mt-0.5">
-                Complete your verified Paystack activation payment to keep full access to client features.
+                Submit your manual payment details and proof for administrator verification to keep full access to client features.
               </p>
             </div>
             <button
@@ -1158,7 +1160,7 @@ function AppInner() {
               onClick={() => setClientTab('membership')}
               className="px-3.5 py-1.5 text-xs font-bold rounded-xl bg-[#00D98B] text-[#050A12] hover:bg-[#0BE897] shrink-0 cursor-pointer"
             >
-              Activate Now
+              Submit Payment
             </button>
           </div>
         )}
@@ -1211,7 +1213,12 @@ function AppInner() {
               />
             )}
             {clientTab === 'history' && <ClientHistoryView />}
-            {clientTab === 'deposits' && <DepositsView onToast={showToast} />}
+            {clientTab === 'deposits' && (
+              <DepositsView
+                onToast={showToast}
+                onOpenManualPayments={() => setClientTab('membership')}
+              />
+            )}
             {clientTab === 'wallet' && <WalletView onToast={showToast} />}
             {clientTab === 'subscriptions' && <SubscriptionsView onToast={showToast} />}
             {clientTab === 'support' && <ReviewsSupportView onToast={showToast} />}

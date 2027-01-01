@@ -99,7 +99,7 @@ export function ClientRegistrationManagement({
   onOpenActivationSettings,
   onOpenActivationForClient,
 }: ClientRegistrationManagementProps) {
-  const { firebaseUser, isSuperAdmin } = useAuth();
+  const { firebaseUser, isAdmin } = useAuth();
   const [clients, setClients] = useState<UserProfile[]>([]);
   const [memberships, setMemberships] = useState<Record<string, ClientMembershipRecord>>({});
   const [referrals, setReferrals] = useState<Record<string, ClientReferralRecord>>({});
@@ -127,9 +127,12 @@ export function ClientRegistrationManagement({
   useEffect(() => {
     setLoading(true);
     const unsubUsers = onSnapshot(
-      query(collection(db, 'users'), where('role', '==', 'client'), limit(300)),
+      query(collection(db, 'users'), limit(500)),
       (snap) => {
-        setClients(snap.docs.map((d) => d.data() as UserProfile));
+        const list = snap.docs
+          .map((d) => ({ uid: d.id, ...d.data() }) as UserProfile)
+          .filter((u) => !u.role || u.role === 'client');
+        setClients(list);
         setLoading(false);
       },
       (err) => {
@@ -194,7 +197,7 @@ export function ClientRegistrationManagement({
     setLoadingDetail(true);
     try {
       const [privSnap, audSnap] = await Promise.all([
-        isSuperAdmin
+        isAdmin
           ? getDoc(doc(db, 'users', client.uid, 'private', 'profile')).catch(() => null)
           : Promise.resolve(null),
         getDocs(query(collection(db, 'auditLogs'), where('targetId', '==', client.uid), limit(60))).catch(
@@ -325,6 +328,8 @@ export function ClientRegistrationManagement({
       return (
         r.client.displayName?.toLowerCase().includes(q) ||
         r.client.email?.toLowerCase().includes(q) ||
+        r.client.uid?.toLowerCase().includes(q) ||
+        r.client.contactPhone?.toLowerCase().includes(q) ||
         r.client.handle?.toLowerCase().includes(q) ||
         r.client.country?.toLowerCase().includes(q) ||
         r.refNumber.toLowerCase().includes(q) ||
@@ -457,7 +462,7 @@ export function ClientRegistrationManagement({
               setSearch(e.target.value);
               setPage(1);
             }}
-            placeholder="Search name, email, username, ref, country, referral..."
+            placeholder="Search name, email, UID, phone, username, ref, country..."
             className="tp-input pl-9 py-2 text-xs"
           />
         </div>
@@ -520,10 +525,15 @@ export function ClientRegistrationManagement({
               <tbody className="divide-y divide-white/[0.06]">
                 {pagedRows.map((row) => (
                   <tr key={row.client.uid} className="hover:bg-white/[0.02]">
-                    <td className="px-4 py-3 font-semibold text-[#F8FAFC]">{row.client.displayName}</td>
+                    <td className="px-4 py-3">
+                      <p className="font-semibold text-[#F8FAFC]">{row.client.displayName || 'Unnamed Client'}</p>
+                      <p className="text-[10px] font-mono text-[#64748B] truncate max-w-[160px]" title={`Firebase UID: ${row.client.uid}`}>
+                        {row.client.uid}
+                      </p>
+                    </td>
                     <td className="px-4 py-3 text-[#CBD5E1]">{row.client.email}</td>
                     <td className="px-4 py-3 text-[#00D98B]">{row.client.handle ? `@${row.client.handle}` : '—'}</td>
-                    <td className="px-4 py-3 text-[#94A3B8]">Protected</td>
+                    <td className="px-4 py-3 text-[#94A3B8]">{row.client.contactPhone || 'Protected'}</td>
                     <td className="px-4 py-3 text-[#CBD5E1]">{row.client.country || '—'}</td>
                     <td className="px-4 py-3 text-[#94A3B8]">{fmtDate(row.regDate)}</td>
                     <td className="px-4 py-3 font-mono text-[#CBD5E1]">{row.refNumber}</td>
@@ -694,7 +704,7 @@ export function ClientRegistrationManagement({
                   ['Full Legal Name', selectedClient.displayName],
                   ['Preferred Name', selectedClient.preferredName || '—'],
                   ['Email Address', selectedClient.email],
-                  ['Primary Phone (Private)', selectedPrivate?.phone || (isSuperAdmin ? '—' : 'Super Admin only')],
+                  ['Primary Phone (Private)', selectedPrivate?.phone || selectedClient.contactPhone || (isAdmin ? '—' : 'Admin only')],
                   ['Alt. Phone', selectedPrivate?.altPhone || '—'],
                   ['Gender', selectedClient.gender || '—'],
                 ]}
