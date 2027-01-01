@@ -147,10 +147,15 @@ export async function ensureClientReferralCode(
   userId: string,
   displayName: string,
 ): Promise<ReferralCodeRecord> {
-  const existingSnap = await getDocs(
-    query(collection(db, 'referralCodes'), where('ownerUid', '==', userId), limit(1)),
-  ).catch(() => null);
-  if (existingSnap && !existingSnap.empty) {
+  const existingQuery = query(collection(db, 'referralCodes'), where('ownerUid', '==', userId), limit(1));
+  let existingSnap;
+  try {
+    existingSnap = await getDocs(existingQuery);
+  } catch {
+    // Retry once on transient read errors so we never mint duplicate codes blindly.
+    existingSnap = await getDocs(existingQuery);
+  }
+  if (!existingSnap.empty) {
     return existingSnap.docs[0].data() as ReferralCodeRecord;
   }
 
@@ -190,81 +195,282 @@ export async function recordReferralAttributionOnce(params: {
   referredName: string;
   referredEmail: string;
   rawCode: string;
-}): Promise<{ recorded: boolean; error?: string }> {
+  registrationSource?: string;
+  registeredAtIso?: string;
+  skipNotification?: boolean;
+}): Promise<{ recorded: boolean; alreadyExists?: boolean; error?: string; fatal?: boolean }> {
   const code = normalizeReferralCode(params.rawCode);
-  if (!code) return { recorded: false };
-
-  const validation = await validateReferralCode(code, params.referredUid);
-  if (!validation.valid || !validation.record) {
-    return { recorded: false, error: validation.error };
-  }
-
-  const refDocRef = doc(db, 'clientReferrals', params.referredUid);
-  const alreadySnap = await getDoc(refDocRef).catch(() => null);
-  if (alreadySnap && alreadySnap.exists()) {
-    // Strictly immutable attribution — never overwrite referral owner
-    return { recorded: false };
+  if (!code) return { recorded: false, fatal: true };
+  if (code.length < 4) {
+    return { recorded: false, error: 'Referral code format is invalid.', fatal: true };
   }
 
   const [progSettings, memSettings] = await Promise.all([
     loadReferralSettings(),
     loadMembershipSettings(),
   ]);
+
+  const refDocRef = doc(db, 'clientReferrals', params.referredUid);
+  const codeDocRef = doc(db, 'referralCodes', code);
+  const registeredAtIso = params.registeredAtIso || new Date().toISOString();
   const nowIso = new Date().toISOString();
-  const referralRef = `TP-REF-${new Date().getUTCFullYear()}-${params.referredUid.slice(0, 6).toUpperCase()}`;
+  const year = new Date(registeredAtIso).getUTCFullYear() || new Date().getUTCFullYear();
+  const referralRef = `TP-REF-${year}-${params.referredUid.slice(0, 6).toUpperCase()}`;
 
-  await setDoc(refDocRef, {
-    id: params.referredUid,
-    referralRef,
-    referralCode: code,
-    referrerUid: validation.record.ownerUid,
-    referrerName: validation.record.ownerName,
-    referredUid: params.referredUid,
-    referredName: params.referredName.slice(0, 120),
-    referredEmail: params.referredEmail.slice(0, 160),
-    stage: 'EMAIL_VERIFIED',
-    emailVerified: true,
-    profileCompleted: false,
-    activationStatus: memSettings.activationRequired ? 'required_pending' : 'waived_off',
-    adminVerificationStatus: 'pending',
-    qualificationStatus: 'pending',
-    rewardAmount: progSettings.rewardAmount,
-    rewardCurrency: progSettings.rewardCurrency,
-    rewardStatus: 'not_eligible',
-    fraudFlag: false,
-    fraudReason: '',
-    rejectionReason: '',
-    registeredAtIso: nowIso,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  });
+  let txOutcome: {
+    recorded: boolean;
+    alreadyExists?: boolean;
+    error?: string;
+    fatal?: boolean;
+    ownerUid?: string;
+    ownerName?: string;
+  };
 
-  await setDoc(doc(db, 'referralQualificationRecords', makeId('rqr')), {
-    id: makeId('rqr'),
+  try {
+    txOutcome = await runTransaction(db, async (tx) => {
+      const [alreadySnap, codeSnap] = await Promise.all([
+        tx.get(refDocRef),
+        tx.get(codeDocRef),
+      ]);
+
+      if (alreadySnap.exists()) {
+        // Strictly immutable attribution — never overwrite referral owner
+        return { recorded: false, alreadyExists: true };
+      }
+      if (!codeSnap.exists()) {
+        return { recorded: false, error: `Referral code "${code}" was not found.`, fatal: true };
+      }
+      const codeData = codeSnap.data() as ReferralCodeRecord;
+      if (!codeData.active) {
+        return { recorded: false, error: 'This referral code is no longer active.', fatal: true };
+      }
+      if (codeData.ownerUid === params.referredUid) {
+        return { recorded: false, error: 'Self-referrals are not permitted.', fatal: true };
+      }
+
+      tx.set(refDocRef, {
+        id: params.referredUid,
+        referralRef,
+        referralCode: code,
+        referrerUid: codeData.ownerUid,
+        referrerName: codeData.ownerName,
+        referredUid: params.referredUid,
+        referredName: params.referredName.slice(0, 120),
+        referredEmail: params.referredEmail.slice(0, 160),
+        stage: 'EMAIL_VERIFIED',
+        emailVerified: true,
+        profileCompleted: false,
+        activationStatus: memSettings.activationRequired ? 'required_pending' : 'waived_off',
+        adminVerificationStatus: 'pending',
+        qualificationStatus: 'pending',
+        rewardAmount: progSettings.rewardAmount,
+        rewardCurrency: progSettings.rewardCurrency,
+        rewardStatus: 'not_eligible',
+        fraudFlag: false,
+        fraudReason: '',
+        rejectionReason: '',
+        registeredAtIso,
+        ...(params.registrationSource ? { registrationSource: params.registrationSource.slice(0, 40) } : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      return {
+        recorded: true,
+        ownerUid: codeData.ownerUid,
+        ownerName: codeData.ownerName,
+      };
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unable to record referral attribution.';
+    return { recorded: false, error: message, fatal: false };
+  }
+
+  if (!txOutcome.recorded || !txOutcome.ownerUid) {
+    return {
+      recorded: false,
+      alreadyExists: txOutcome.alreadyExists,
+      error: txOutcome.error,
+      fatal: txOutcome.fatal,
+    };
+  }
+
+  const rqrId = `rqr_${params.referredUid}`.slice(0, 128);
+  await setDoc(doc(db, 'referralQualificationRecords', rqrId), {
+    id: rqrId,
     referralId: params.referredUid,
     referralRef,
     stage: 'EMAIL_VERIFIED',
-    detail: `Referral attributed from ${code} (${validation.record.ownerName}).`,
-    actorEmail: params.referredEmail,
+    detail: `Referral attributed from ${code} (${txOutcome.ownerName || 'Client'}).`,
+    actorEmail: params.referredEmail.slice(0, 160),
     createdAtIso: nowIso,
     createdAt: serverTimestamp(),
   }).catch(() => undefined);
 
-  // Notify referrer (privacy-safe: first name / masked reference only)
-  const firstName = (params.referredName || 'A new client').split(' ')[0];
-  await setDoc(doc(db, 'notifications', makeId('ntf')), {
-    id: makeId('ntf'),
-    userId: validation.record.ownerUid,
-    targetRole: 'user',
-    title: 'New Referral Registered',
-    message: `${firstName} registered using your referral code (${code}). You will earn ${progSettings.rewardCurrency} ${progSettings.rewardAmount.toFixed(2)} once all verification and approval stages complete.`,
-    category: 'system',
-    read: false,
-    createdBy: 'referral_system',
-    createdAt: serverTimestamp(),
-  }).catch(() => undefined);
+  if (!params.skipNotification) {
+    // Deterministic notification ID matches firestore.rules scoped referral alert rule
+    const firstName = (params.referredName || 'A new client').split(' ')[0];
+    const notifId = `ntf_ref_${params.referredUid}`.slice(0, 128);
+    await setDoc(doc(db, 'notifications', notifId), {
+      id: notifId,
+      userId: txOutcome.ownerUid,
+      targetRole: 'user',
+      title: 'New Referral Registered',
+      message: `${firstName} registered using your referral code (${code}). You will earn ${progSettings.rewardCurrency} ${progSettings.rewardAmount.toFixed(2)} once all verification and approval stages complete.`,
+      category: 'system',
+      read: false,
+      createdBy: 'referral_system',
+      createdAt: serverTimestamp(),
+    }).catch(() => undefined);
+  }
 
   return { recorded: true };
+}
+
+/**
+ * Admin-only, audited reconciliation for existing real clients who have a saved
+ * `referralCodeUsed` on their profile matching an active `referralCodes/{code}` doc
+ * (ownerUid !== client.uid), but no `clientReferrals/{uid}` record yet.
+ * Never fabricates data or overwrites existing referral attribution.
+ */
+export async function reconcileMissingReferralsAsAdmin(actor: {
+  uid: string;
+  email: string;
+}): Promise<{
+  scanned: number;
+  created: number;
+  skippedAlreadyAttributed: number;
+  skippedInvalidOrSelf: number;
+  errors: string[];
+}> {
+  const [usersSnap, referralsSnap, codesSnap, progSettings, memSettings] = await Promise.all([
+    getDocs(query(collection(db, 'users'), limit(500))),
+    getDocs(query(collection(db, 'clientReferrals'), limit(500))),
+    getDocs(query(collection(db, 'referralCodes'), limit(500))),
+    loadReferralSettings(),
+    loadMembershipSettings(),
+  ]);
+
+  const existingIds = new Set(referralsSnap.docs.map((d) => d.id));
+  const codeMap = new Map<string, ReferralCodeRecord>();
+  codesSnap.docs.forEach((d) => {
+    const data = d.data() as ReferralCodeRecord;
+    const key = normalizeReferralCode(data.code || d.id);
+    if (key) codeMap.set(key, data);
+  });
+
+  let scanned = 0;
+  let created = 0;
+  let skippedAlreadyAttributed = 0;
+  let skippedInvalidOrSelf = 0;
+  const errors: string[] = [];
+
+  for (const userDoc of usersSnap.docs) {
+    const user = userDoc.data() as UserProfile & { createdAt?: { toDate?: () => Date } };
+    if (user.role && user.role !== 'client') continue;
+    const rawCode = user.referralCodeUsed;
+    if (!rawCode) continue;
+    scanned += 1;
+
+    const uid = userDoc.id;
+    if (existingIds.has(uid)) {
+      skippedAlreadyAttributed += 1;
+      continue;
+    }
+
+    const code = normalizeReferralCode(rawCode);
+    const codeRecord = codeMap.get(code);
+    if (!codeRecord || !codeRecord.active || !codeRecord.ownerUid || codeRecord.ownerUid === uid) {
+      skippedInvalidOrSelf += 1;
+      continue;
+    }
+
+    const createdAtDate = user.createdAt?.toDate?.();
+    const registeredAtIso =
+      user.registrationSubmittedAt ||
+      (createdAtDate && !Number.isNaN(createdAtDate.getTime()) ? createdAtDate.toISOString() : new Date().toISOString());
+    const nowIso = new Date().toISOString();
+    const year = new Date(registeredAtIso).getUTCFullYear() || new Date().getUTCFullYear();
+    const referralRef = `TP-REF-${year}-${uid.slice(0, 6).toUpperCase()}`;
+    const isVerified = user.emailVerified === true;
+    const profileDone = user.onboardingComplete === true;
+    const activationStatus = memSettings.activationRequired ? 'required_pending' : 'waived_off';
+    const stage = profileDone
+      ? activationStatus === 'waived_off'
+        ? 'AWAITING_ADMIN_REVIEW'
+        : 'ACTIVATION_PENDING'
+      : isVerified
+        ? 'EMAIL_VERIFIED'
+        : 'REGISTERED';
+
+    try {
+      const refDocRef = doc(db, 'clientReferrals', uid);
+      const rqrId = `rqr_${uid}`.slice(0, 128);
+      const audId = makeId('raud');
+      const didCreate = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(refDocRef);
+        if (snap.exists()) return false;
+        tx.set(refDocRef, {
+          id: uid,
+          referralRef,
+          referralCode: code,
+          referrerUid: codeRecord.ownerUid,
+          referrerName: codeRecord.ownerName || 'TASKPAY Client',
+          referredUid: uid,
+          referredName: (user.displayName || user.email || 'Client').slice(0, 120),
+          referredEmail: (user.email || '').slice(0, 160),
+          stage,
+          emailVerified: isVerified,
+          profileCompleted: profileDone,
+          activationStatus,
+          adminVerificationStatus: user.approvalStatus === 'approved' ? 'approved' : user.approvalStatus === 'rejected' ? 'rejected' : 'pending',
+          qualificationStatus: 'pending',
+          rewardAmount: progSettings.rewardAmount,
+          rewardCurrency: progSettings.rewardCurrency,
+          rewardStatus: 'not_eligible',
+          fraudFlag: false,
+          fraudReason: '',
+          rejectionReason: '',
+          registeredAtIso,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(doc(db, 'referralQualificationRecords', rqrId), {
+          id: rqrId,
+          referralId: uid,
+          referralRef,
+          stage,
+          detail: `Reconciled from verified profile referralCodeUsed (${code}) by ${actor.email}.`,
+          actorEmail: actor.email.slice(0, 160),
+          createdAtIso: nowIso,
+          createdAt: serverTimestamp(),
+        });
+        tx.set(doc(db, 'referralAuditLogs', audId), {
+          id: audId,
+          actorUid: actor.uid,
+          actorEmail: actor.email,
+          action: 'REFERRAL_RECONCILED_FROM_PROFILE',
+          targetId: uid,
+          referralRef,
+          newValue: `${code} -> ${codeRecord.ownerUid}`,
+          reason: 'Backfilled missing referral attribution from existing client profile referralCodeUsed.',
+          createdAtIso: nowIso,
+          createdAt: serverTimestamp(),
+        });
+        return true;
+      });
+      if (didCreate) {
+        created += 1;
+        existingIds.add(uid);
+      } else {
+        skippedAlreadyAttributed += 1;
+      }
+    } catch (err) {
+      errors.push(`${uid}: ${err instanceof Error ? err.message : 'failed'}`);
+    }
+  }
+
+  return { scanned, created, skippedAlreadyAttributed, skippedInvalidOrSelf, errors };
 }
 
 export async function advanceReferralProfileCompleted(referredUid: string): Promise<void> {

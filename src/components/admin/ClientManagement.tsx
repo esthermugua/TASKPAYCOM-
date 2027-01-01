@@ -6,6 +6,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
 } from 'firebase/firestore';
 import {
@@ -179,19 +180,25 @@ export function ClientManagement({ onToast, onOpenSettings }: ClientManagementPr
   const [bulkNotifyMessage, setBulkNotifyMessage] = useState('');
   const [bulkRunning, setBulkRunning] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   const loadData = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
+    setLoadError(null);
     try {
       const [usersSnap, loadedSettings] = await Promise.all([
-        getDocs(query(collection(db, 'users'), limit(500))),
+        getDocs(query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(500))).catch(() =>
+          getDocs(query(collection(db, 'users'), limit(500))),
+        ),
         loadPlatformSettings(),
       ]);
       const list = usersSnap.docs.map((d) => ({ uid: d.id, ...d.data() }) as UserProfile);
       setUsers(list);
       setSettings(loadedSettings);
     } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load client records.');
       handleFirestoreError(err, OperationType.LIST, 'users');
     } finally {
       setLoading(false);
@@ -202,7 +209,9 @@ export function ClientManagement({ onToast, onOpenSettings }: ClientManagementPr
   // Real-time listener so newly registered clients from any device or browser appear automatically
   useEffect(() => {
     let active = true;
+    let fallbackUnsub: (() => void) | null = null;
     setLoading(true);
+    setLoadError(null);
     void loadPlatformSettings()
       .then((loaded) => {
         if (active) setSettings(loaded);
@@ -210,25 +219,41 @@ export function ClientManagement({ onToast, onOpenSettings }: ClientManagementPr
       .catch(() => undefined);
 
     const unsub = onSnapshot(
-      query(collection(db, 'users'), limit(500)),
+      query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(500)),
       (snap) => {
         if (!active) return;
         const list = snap.docs.map((d) => ({ uid: d.id, ...d.data() }) as UserProfile);
         setUsers(list);
+        setLoadError(null);
         setLoading(false);
       },
-      (err) => {
+      () => {
         if (!active) return;
-        handleFirestoreError(err, OperationType.LIST, 'users');
-        setLoading(false);
+        fallbackUnsub = onSnapshot(
+          query(collection(db, 'users'), limit(500)),
+          (snap) => {
+            if (!active) return;
+            const list = snap.docs.map((d) => ({ uid: d.id, ...d.data() }) as UserProfile);
+            setUsers(list);
+            setLoadError(null);
+            setLoading(false);
+          },
+          (err) => {
+            if (!active) return;
+            setLoadError(err.message || 'Unable to load client records.');
+            handleFirestoreError(err, OperationType.LIST, 'users');
+            setLoading(false);
+          },
+        );
       },
     );
 
     return () => {
       active = false;
       unsub();
+      if (fallbackUnsub) fallbackUnsub();
     };
-  }, []);
+  }, [retryNonce]);
 
   const refreshSingleClient = useCallback(async (uid: string) => {
     try {
@@ -754,6 +779,25 @@ export function ClientManagement({ onToast, onOpenSettings }: ClientManagementPr
           </button>
         </div>
       </div>
+
+      {loadError && (
+        <div className="rounded-2xl bg-rose-500/12 border border-rose-500/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-rose-200">
+            <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold text-rose-100">Unable to sync client directory</p>
+              <p className="text-rose-200/90 mt-0.5">{loadError}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRetryNonce((n) => n + 1)}
+            className="glass-btn px-3 py-1.5 text-xs font-semibold text-rose-100 rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Incomplete Profile Alert (if any registered profiles are missing details) */}
       {!loading && kpis.awaitingOnboarding > 0 && (

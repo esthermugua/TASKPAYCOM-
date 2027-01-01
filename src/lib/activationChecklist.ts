@@ -737,31 +737,18 @@ export async function performAdminPostActivationTransition(params: {
     throw new Error(data.error || 'Failed to apply authorised status transition.');
   }
 
-  // Record immutable audit log + client notification (non-blocking if notification already handled)
-  try {
-    const batch = writeBatch(db);
-    attachAuditLog(batch, {
-      actorUid: params.actor.uid,
-      actorEmail: params.actor.email,
-      action: `POST_ACTIVATION_${params.action.toUpperCase()}`,
-      targetType: 'client_activation',
-      targetId: params.client.uid,
-      summary: `Admin action "${params.action}" on ${params.client.displayName} (${getRegistrationReference(params.client)}) -> lifecycle=${data.lifecycleStatus || 'unchanged'}.`,
-      previousValue: `lifecycle=${params.client.accountLifecycleStatus || params.client.approvalStatus || 'pending'}`,
-      newValue: `lifecycle=${data.lifecycleStatus || 'updated'}`,
-      reason: (params.note || params.action).trim().slice(0, 400),
-      result: 'success',
-      relatedRecordId: params.client.uid,
-    });
-
-    if (
-      params.action === 'verify_review' ||
-      params.action === 'request_info' ||
-      params.action === 'request_corrections' ||
-      params.action === 'verify_phone' ||
-      params.action === 'suspend' ||
-      params.action === 'reinstate'
-    ) {
+  // Server /api/activation/admin-transition already commits the immutable auditLog atomically.
+  // Send only the optional client notification here (non-blocking).
+  if (
+    params.action === 'verify_review' ||
+    params.action === 'request_info' ||
+    params.action === 'request_corrections' ||
+    params.action === 'verify_phone' ||
+    params.action === 'suspend' ||
+    params.action === 'reinstate'
+  ) {
+    try {
+      const batch = writeBatch(db);
       const notifId = `ntf_par_${params.client.uid}_${Date.now().toString(36)}`.slice(0, 128);
       const titles: Record<string, string> = {
         verify_review: 'Account Post-Activation Review Completed',
@@ -782,10 +769,10 @@ export async function performAdminPostActivationTransition(params: {
         createdBy: params.actor.email.slice(0, 160),
         createdAt: serverTimestamp(),
       });
+      await batch.commit();
+    } catch {
+      // Non-blocking notification write after committed server transition
     }
-    await batch.commit();
-  } catch {
-    // Non-blocking audit/notification write after committed server transition
   }
 
   return {

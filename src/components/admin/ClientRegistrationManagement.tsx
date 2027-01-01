@@ -6,10 +6,12 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   where,
 } from 'firebase/firestore';
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -105,6 +107,9 @@ export function ClientRegistrationManagement({
   const [referrals, setReferrals] = useState<Record<string, ClientReferralRecord>>({});
   const [memSettings, setMemSettings] = useState<MembershipSettings>({ ...DEFAULT_MEMBERSHIP_SETTINGS });
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [referralLoadError, setReferralLoadError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   // Filters & table controls
   const [kpiFilter, setKpiFilter] = useState<KpiFilter>('all');
@@ -125,46 +130,89 @@ export function ClientRegistrationManagement({
   const [submittingAction, setSubmittingAction] = useState(false);
 
   useEffect(() => {
+    let active = true;
+    let unsubUsersFallback: (() => void) | null = null;
+    let unsubRefFallback: (() => void) | null = null;
     setLoading(true);
+    setLoadError(null);
+    setReferralLoadError(null);
+
+    const handleUsersSnap = (docs: { id: string; data: () => Record<string, unknown> }[]) => {
+      if (!active) return;
+      const list = docs
+        .map((d) => ({ uid: d.id, ...d.data() }) as UserProfile)
+        .filter((u) => !u.role || u.role === 'client');
+      setClients(list);
+      setLoadError(null);
+      setLoading(false);
+    };
+
     const unsubUsers = onSnapshot(
-      query(collection(db, 'users'), limit(500)),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({ uid: d.id, ...d.data() }) as UserProfile)
-          .filter((u) => !u.role || u.role === 'client');
-        setClients(list);
-        setLoading(false);
-      },
-      (err) => {
-        onToast('error', `Unable to load client registrations: ${err.message}`);
-        setLoading(false);
+      query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(500)),
+      (snap) => handleUsersSnap(snap.docs as { id: string; data: () => Record<string, unknown> }[]),
+      () => {
+        if (!active) return;
+        // Fallback when ordering field/index is unavailable
+        unsubUsersFallback = onSnapshot(
+          query(collection(db, 'users'), limit(500)),
+          (snap) => handleUsersSnap(snap.docs as { id: string; data: () => Record<string, unknown> }[]),
+          (fbErr) => {
+            if (!active) return;
+            const msg = fbErr.message || 'Unable to load client registrations.';
+            setLoadError(msg);
+            onToast('error', `Unable to load client registrations: ${msg}`);
+            setLoading(false);
+          },
+        );
       },
     );
+
     const unsubMem = onSnapshot(
       query(collection(db, 'clientMemberships'), limit(300)),
       (snap) => {
+        if (!active) return;
         const map: Record<string, ClientMembershipRecord> = {};
         snap.docs.forEach((d) => {
           map[d.id] = d.data() as ClientMembershipRecord;
         });
         setMemberships(map);
       },
-      () => undefined,
-    );
-    const unsubRef = onSnapshot(
-      query(collection(db, 'clientReferrals'), limit(300)),
-      (snap) => {
-        const map: Record<string, ClientReferralRecord> = {};
-        snap.docs.forEach((d) => {
-          map[d.id] = d.data() as ClientReferralRecord;
-        });
-        setReferrals(map);
+      (err) => {
+        if (!active) return;
+        console.warn('clientMemberships listener error:', err.message);
       },
-      () => undefined,
     );
+
+    const handleRefSnap = (docs: { id: string; data: () => Record<string, unknown> }[]) => {
+      if (!active) return;
+      const map: Record<string, ClientReferralRecord> = {};
+      docs.forEach((d) => {
+        map[d.id] = { id: d.id, ...(d.data() as unknown as Omit<ClientReferralRecord, 'id'>) };
+      });
+      setReferrals(map);
+      setReferralLoadError(null);
+    };
+
+    const unsubRef = onSnapshot(
+      query(collection(db, 'clientReferrals'), orderBy('createdAt', 'desc'), limit(500)),
+      (snap) => handleRefSnap(snap.docs as { id: string; data: () => Record<string, unknown> }[]),
+      () => {
+        if (!active) return;
+        unsubRefFallback = onSnapshot(
+          query(collection(db, 'clientReferrals'), limit(500)),
+          (snap) => handleRefSnap(snap.docs as { id: string; data: () => Record<string, unknown> }[]),
+          (fbErr) => {
+            if (!active) return;
+            setReferralLoadError(fbErr.message || 'Unable to load referral attribution records.');
+          },
+        );
+      },
+    );
+
     const unsubSettings = onSnapshot(
       doc(db, 'membershipSettings', 'default'),
       (snap) => {
+        if (!active) return;
         if (snap.exists()) {
           setMemSettings({
             ...DEFAULT_MEMBERSHIP_SETTINGS,
@@ -174,13 +222,17 @@ export function ClientRegistrationManagement({
       },
       () => undefined,
     );
+
     return () => {
+      active = false;
       unsubUsers();
+      if (unsubUsersFallback) unsubUsersFallback();
       unsubMem();
       unsubRef();
+      if (unsubRefFallback) unsubRefFallback();
       unsubSettings();
     };
-  }, [onToast]);
+  }, [onToast, retryNonce]);
 
   // Keep selected client in sync with live updates
   useEffect(() => {
@@ -259,7 +311,9 @@ export function ClientRegistrationManagement({
       {
         id: 'pending_review' as KpiFilter,
         label: 'Pending Admin Review',
-        value: count((r) => r.computed.status === 'pending_admin_review' || r.computed.status === 'email_verified' || r.computed.status === 'resubmitted'),
+        value: count((r) =>
+          ['submitted', 'pending_admin_review', 'email_verified', 'resubmitted'].includes(r.computed.status),
+        ),
         tone: 'text-[#38BDF8]',
       },
       {
@@ -295,11 +349,16 @@ export function ClientRegistrationManagement({
       {
         id: 'awaiting_activation' as KpiFilter,
         label: 'Awaiting Activation Payment',
-        value: count((r) => r.computed.status === 'approved_awaiting_activation' || r.computed.status === 'activation_payment_pending'),
+        value: count(
+          (r) =>
+            memSettings.activationRequired &&
+            ['awaiting_payment', 'pending_verification', 'expired'].includes(r.computed.activationState) &&
+            (r.client.approvalStatus === 'approved' || r.computed.isLegacy),
+        ),
         tone: 'text-amber-300',
       },
     ];
-  }, [rows]);
+  }, [rows, memSettings.activationRequired]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -308,7 +367,7 @@ export function ClientRegistrationManagement({
       if (kpiFilter === 'email_verified' && !r.client.emailVerified) return false;
       if (
         kpiFilter === 'pending_review' &&
-        !['pending_admin_review', 'email_verified', 'resubmitted'].includes(r.computed.status)
+        !['submitted', 'pending_admin_review', 'email_verified', 'resubmitted'].includes(r.computed.status)
       ) {
         return false;
       }
@@ -319,7 +378,11 @@ export function ClientRegistrationManagement({
       if (kpiFilter === 'activated' && r.computed.status !== 'activated') return false;
       if (
         kpiFilter === 'awaiting_activation' &&
-        !['approved_awaiting_activation', 'activation_payment_pending'].includes(r.computed.status)
+        !(
+          memSettings.activationRequired &&
+          ['awaiting_payment', 'pending_verification', 'expired'].includes(r.computed.activationState) &&
+          (r.client.approvalStatus === 'approved' || r.computed.isLegacy)
+        )
       ) {
         return false;
       }
@@ -333,7 +396,9 @@ export function ClientRegistrationManagement({
         r.client.handle?.toLowerCase().includes(q) ||
         r.client.country?.toLowerCase().includes(q) ||
         r.refNumber.toLowerCase().includes(q) ||
-        (r.referral?.referralCode || r.client.referralCodeUsed || '').toLowerCase().includes(q)
+        (r.referral?.referralCode || r.client.referralCodeUsed || '').toLowerCase().includes(q) ||
+        (r.referral?.referrerName || '').toLowerCase().includes(q) ||
+        (r.referral?.referrerUid || '').toLowerCase().includes(q)
       );
     });
 
@@ -425,6 +490,26 @@ export function ClientRegistrationManagement({
           )}
         </div>
       </div>
+
+      {(loadError || referralLoadError) && (
+        <div className="rounded-2xl bg-rose-500/12 border border-rose-500/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-rose-200">
+            <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold text-rose-100">Live synchronization warning</p>
+              {loadError && <p className="text-rose-200/90 mt-0.5">Registrations: {loadError}</p>}
+              {referralLoadError && <p className="text-rose-200/90 mt-0.5">Referrals: {referralLoadError}</p>}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRetryNonce((n) => n + 1)}
+            className="glass-btn px-3 py-1.5 text-xs font-semibold text-rose-100 rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* 10 KPI Overview Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -555,7 +640,27 @@ export function ClientRegistrationManagement({
                       {row.computed.activationState.replace(/_/g, ' ')}
                     </td>
                     <td className="px-4 py-3 font-mono text-[#94A3B8]">
-                      {row.referral?.referralCode || row.client.referralCodeUsed || '—'}
+                      {row.referral ? (
+                        <div>
+                          <p className="text-[#00D98B]">{row.referral.referralCode}</p>
+                          <p className="text-[10px] font-sans text-[#CBD5E1]">{row.referral.referrerName}</p>
+                          <p className="text-[10px] text-[#64748B] truncate max-w-[130px]" title={`Referrer UID: ${row.referral.referrerUid}`}>
+                            {row.referral.referrerUid.slice(0, 10)}…
+                          </p>
+                        </div>
+                      ) : row.client.referralCodeUsed ? (
+                        <div>
+                          <p className="text-amber-300">{row.client.referralCodeUsed}</p>
+                          <p className="text-[10px] font-sans text-[#64748B]">Awaiting attribution</p>
+                        </div>
+                      ) : (
+                        '—'
+                      )}
+                      {row.client.registrationMethod && (
+                        <p className="text-[10px] font-sans text-[#64748B] mt-0.5 capitalize">
+                          via {row.client.registrationMethod === 'google' ? 'Google' : row.client.registrationMethod === 'password' ? 'Email & Password' : row.client.registrationMethod}
+                        </p>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${row.computed.badgeTone}`}>

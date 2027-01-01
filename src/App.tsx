@@ -69,6 +69,7 @@ import {
 } from './lib/onboardingProgress';
 import { authedFetch } from './lib/apiAuth';
 import { recordWorkplaceLinkOpened } from './lib/activationChecklist';
+import { normalizeReferralCode } from './lib/referrals';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from './lib/firebase';
 import { CreditCard, LogOut } from 'lucide-react';
@@ -174,6 +175,19 @@ function AppInner() {
       window.scrollTo({ top: 0, behavior: 'auto' });
     }
   }, [pathname]);
+
+  // Capture referral links globally on any route so navigation before /register never drops attribution.
+  useEffect(() => {
+    try {
+      const refParam = new URLSearchParams(search || window.location.search).get('ref');
+      const clean = normalizeReferralCode(refParam || '');
+      if (clean.length >= 4) {
+        window.localStorage.setItem('taskpaycom_pending_ref', clean);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [search]);
 
   useEffect(() => {
     const onPop = () => {

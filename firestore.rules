@@ -677,7 +677,8 @@ service cloud.firestore {
     match /admins/{adminId} {
       allow get: if isSuperAdmin() || isOwner(adminId);
       allow list: if isSuperAdmin();
-      allow create, update: if isSuperAdmin() && isValidId(adminId) && isValidAdminRecord(incoming()) && incoming().uid == adminId && incoming().createdAt == request.time;
+      allow create: if isSuperAdmin() && isValidId(adminId) && isValidAdminRecord(incoming()) && incoming().uid == adminId && incoming().createdAt == request.time;
+      allow update: if isSuperAdmin() && isValidId(adminId) && isValidAdminRecord(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt;
       allow delete: if isSuperAdmin() && isValidId(adminId) && adminId != request.auth.uid;
     }
 
@@ -805,7 +806,7 @@ service cloud.firestore {
             && (!('accountLifecycleStatus' in existing()) || !(existing().accountLifecycleStatus in ['suspended', 'SUSPENDED']))
             && incoming().status in ['pending', 'active']
             && (!('accountLifecycleStatus' in incoming()) || incoming().accountLifecycleStatus in [
-              'pending_activation', 'under_review', 'information_required', 'active', 'rejected',
+              'pending_activation', 'under_review', 'information_required', 'active', 'rejected', 'REJECTED',
               'ACTIVE_REVIEW_PENDING', 'ACTIVE_VERIFIED', 'CORRECTION_REQUIRED', 'PENDING_EMAIL'
             ])
             && (
@@ -866,9 +867,14 @@ service cloud.firestore {
               'onboardingTriggerId', 'onboardingTriggeredAt', 'welcomePopupSeen',
               'accountLifecycleStatus', 'updatedAt'
             ])) ||
-          // Tier 2A: Self profile, onboarding progress & login timestamp update (cannot alter role/status/approvalStatus/accountLifecycleStatus/permissions/reviewer/onboardingTriggerId)
+          // Tier 2A: Self profile, onboarding progress & login timestamp update (cannot alter role/status/approvalStatus/accountLifecycleStatus/permissions/reviewer/onboardingTriggerId or overwrite existing referralCodeUsed)
           (isOwner(userId)
             && (!('emailVerified' in incoming().diff(existing()).affectedKeys()) || incoming().emailVerified == request.auth.token.email_verified)
+            && (
+              !('referralCodeUsed' in incoming().diff(existing()).affectedKeys()) ||
+              !('referralCodeUsed' in existing()) ||
+              existing().referralCodeUsed == ''
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'preferredName', 'handle', 'photoURL', 'gender',
               'country', 'county', 'city', 'locationType', 'accountType', 'occupation',
@@ -886,7 +892,7 @@ service cloud.firestore {
               'currentTutorialStep', 'lastTutorialUpdate',
               'lastLoginAt', 'updatedAt'
             ])) ||
-          // Tier 2A-Reg: Client initial registration submission or resubmission of requested info (ALWAYS pending_activation, NEVER self-activates!)
+          // Tier 2A-Reg: Client initial registration submission or resubmission of requested info (ALWAYS pending_activation, NEVER self-activates or overwrites existing referralCodeUsed!)
           (isOwner(userId)
             && existing().role == 'client'
             && existing().status in ['pending', 'active']
@@ -895,6 +901,11 @@ service cloud.firestore {
             && incoming().approvalStatus == 'pending'
             && incoming().accountLifecycleStatus == 'pending_activation'
             && (!('emailVerified' in incoming().diff(existing()).affectedKeys()) || incoming().emailVerified == request.auth.token.email_verified)
+            && (
+              !('referralCodeUsed' in incoming().diff(existing()).affectedKeys()) ||
+              !('referralCodeUsed' in existing()) ||
+              existing().referralCodeUsed == ''
+            )
             && (
               ((!('onboardingComplete' in existing()) || existing().onboardingComplete == false) && incoming().onboardingComplete == true) ||
               ('approvalStatus' in existing() && existing().approvalStatus == 'changes_requested') ||
@@ -1160,6 +1171,15 @@ service cloud.firestore {
             && incoming().category == 'system'
             && incoming().read == false
             && notificationId.matches('^ntf_reg_' + request.auth.uid + '_(submitted|verified|resubmitted)$')
+          ) ||
+          (
+            isVerifiedUser()
+            && notificationId == ('ntf_ref_' + request.auth.uid)
+            && incoming().targetRole == 'user'
+            && incoming().category == 'system'
+            && incoming().read == false
+            && existsAfter(/databases/$(database)/documents/clientReferrals/$(request.auth.uid))
+            && incoming().userId == getAfter(/databases/$(database)/documents/clientReferrals/$(request.auth.uid)).data.referrerUid
           )
         );
       allow update: if isVerifiedUser()
@@ -2250,12 +2270,18 @@ service cloud.firestore {
           resource.data.referredUid == request.auth.uid
         )
       );
-      // Keyed by referredUid: strictly ONE referral owner per client and NO self-referral
+      // Keyed by referredUid: strictly ONE referral owner per client, verified active code match, and NO self-referral
       allow create: if isVerifiedUser()
         && isValidId(referredUid)
         && incoming().id == referredUid
-        && incoming().referredUid == request.auth.uid
-        && incoming().referrerUid != request.auth.uid
+        && incoming().referredUid == referredUid
+        && (incoming().referredUid == request.auth.uid || isAdminOrAbove())
+        && incoming().referrerUid is string && isValidId(incoming().referrerUid)
+        && incoming().referrerUid != incoming().referredUid
+        && incoming().referralCode is string && isValidId(incoming().referralCode)
+        && exists(/databases/$(database)/documents/referralCodes/$(incoming().referralCode))
+        && get(/databases/$(database)/documents/referralCodes/$(incoming().referralCode)).data.active == true
+        && get(/databases/$(database)/documents/referralCodes/$(incoming().referralCode)).data.ownerUid == incoming().referrerUid
         && incoming().adminVerificationStatus == 'pending'
         && incoming().qualificationStatus == 'pending'
         && incoming().rewardStatus == 'not_eligible'
@@ -2281,7 +2307,12 @@ service cloud.firestore {
 
     match /referralQualificationRecords/{recordId} {
       allow get, list: if isAdminOrAbove();
-      allow create: if isVerifiedUser() && isValidId(recordId) && incoming().createdAt == request.time;
+      allow create: if isVerifiedUser()
+        && isValidId(recordId)
+        && incoming().id == recordId
+        && incoming().referralId is string && isValidId(incoming().referralId)
+        && (isAdminOrAbove() || incoming().referralId == request.auth.uid)
+        && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
 

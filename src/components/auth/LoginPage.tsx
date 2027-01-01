@@ -80,7 +80,9 @@ export function LoginPage({
   const [referralCode, setReferralCode] = useState(() => {
     try {
       const refParam = new URLSearchParams(window.location.search).get('ref');
-      return refParam ? normalizeReferralCode(refParam) : '';
+      if (refParam) return normalizeReferralCode(refParam);
+      const stored = window.localStorage.getItem('taskpaycom_pending_ref');
+      return stored ? normalizeReferralCode(stored) : '';
     } catch {
       return '';
     }
@@ -102,11 +104,6 @@ export function LoginPage({
     const clean = normalizeReferralCode(referralCode);
     if (!clean) {
       setReferralHint(null);
-      try {
-        window.localStorage.removeItem('taskpaycom_pending_ref');
-      } catch {
-        // ignore
-      }
       return;
     }
     try {
@@ -588,7 +585,17 @@ export function LoginPage({
                 id="reg-referral-code"
                 type="text"
                 value={referralCode}
-                onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
+                onChange={(e) => {
+                  const nextVal = e.target.value.toUpperCase();
+                  setReferralCode(nextVal);
+                  if (!nextVal.trim()) {
+                    try {
+                      window.localStorage.removeItem('taskpaycom_pending_ref');
+                    } catch {
+                      // ignore
+                    }
+                  }
+                }}
                 maxLength={24}
                 placeholder="e.g. TP-AB3K9Q"
                 className="tp-auth-input font-mono tracking-wide"

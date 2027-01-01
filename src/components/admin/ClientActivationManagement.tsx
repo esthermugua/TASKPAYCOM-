@@ -5,6 +5,8 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
+  orderBy,
   query,
   where,
 } from 'firebase/firestore';
@@ -89,18 +91,35 @@ export function ClientActivationManagement({
   const [overrideTarget, setOverrideTarget] = useState<'pending_activation' | 'under_review' | 'information_required' | 'active' | 'rejected'>('active');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [migrating, setMigrating] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
+
+  const sortClientsNewestFirst = (rows: UserProfile[]) => {
+    rows.sort((a, b) => {
+      const msA = a.createdAt?.toMillis?.() || new Date(a.registrationSubmittedAt || 0).getTime() || 0;
+      const msB = b.createdAt?.toMillis?.() || new Date(b.registrationSubmittedAt || 0).getTime() || 0;
+      return msB - msA;
+    });
+    return rows;
+  };
 
   const loadData = useCallback(async () => {
     if (!firebaseUser) return;
     setLoading(true);
+    setLoadError(null);
     try {
       let clientRows: UserProfile[] = [];
       let reviewerRows: UserProfile[] = [];
 
       if (isAdmin) {
-        const usersSnap = await getDocs(query(collection(db, 'users'), limit(300)));
-        const allUsers = usersSnap.docs.map((d) => d.data() as UserProfile);
-        clientRows = allUsers.filter((u) => u.role === 'client');
+        let usersSnap;
+        try {
+          usersSnap = await getDocs(query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(500)));
+        } catch {
+          usersSnap = await getDocs(query(collection(db, 'users'), limit(500)));
+        }
+        const allUsers = usersSnap.docs.map((d) => ({ uid: d.id, ...d.data() }) as UserProfile);
+        clientRows = allUsers.filter((u) => !u.role || u.role === 'client');
         reviewerRows = allUsers
           .filter((u) => ['staff', 'admin', 'super_admin'].includes(u.role) && u.status === 'active')
           .sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''));
@@ -114,26 +133,88 @@ export function ClientActivationManagement({
               limit(200),
             );
         const snap = await getDocs(staffQuery);
-        clientRows = snap.docs.map((d) => d.data() as UserProfile);
+        clientRows = snap.docs.map((d) => ({ uid: d.id, ...d.data() }) as UserProfile);
       }
 
-      clientRows.sort((a, b) => {
-        const msA = a.createdAt?.toMillis?.() || new Date(a.registrationSubmittedAt || 0).getTime() || 0;
-        const msB = b.createdAt?.toMillis?.() || new Date(b.registrationSubmittedAt || 0).getTime() || 0;
-        return msB - msA;
-      });
-      setClients(clientRows);
+      setClients(sortClientsNewestFirst(clientRows));
       setStaffList(reviewerRows);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Unable to load client activations.');
+      const msg = err instanceof Error ? err.message : 'Unable to load client activations.';
+      setLoadError(msg);
+      onToast('error', msg);
     } finally {
       setLoading(false);
     }
   }, [firebaseUser, hasPermission, isAdmin, onToast]);
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    if (!firebaseUser) return;
+    let active = true;
+    let fallbackUnsub: (() => void) | null = null;
+    setLoading(true);
+    setLoadError(null);
+
+    const handleUsersSnap = (docs: { id: string; data: () => Record<string, unknown> }[]) => {
+      if (!active) return;
+      const allUsers = docs.map((d) => ({ uid: d.id, ...d.data() }) as UserProfile);
+      if (isAdmin) {
+        const clientRows = allUsers.filter((u) => !u.role || u.role === 'client');
+        const reviewerRows = allUsers
+          .filter((u) => ['staff', 'admin', 'super_admin'].includes(u.role) && u.status === 'active')
+          .sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''));
+        setClients(sortClientsNewestFirst(clientRows));
+        setStaffList(reviewerRows);
+      } else {
+        setClients(sortClientsNewestFirst(allUsers));
+      }
+      setLoadError(null);
+      setLoading(false);
+    };
+
+    const primaryQuery = isAdmin
+      ? query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(500))
+      : hasPermission('activate_any_client')
+        ? query(collection(db, 'users'), where('role', '==', 'client'), limit(200))
+        : query(
+            collection(db, 'users'),
+            where('role', '==', 'client'),
+            where('assignedReviewerUid', '==', firebaseUser.uid),
+            limit(200),
+          );
+
+    const unsub = onSnapshot(
+      primaryQuery,
+      (snap) => handleUsersSnap(snap.docs as { id: string; data: () => Record<string, unknown> }[]),
+      (err) => {
+        if (!active) return;
+        if (isAdmin) {
+          // Fall back if createdAt ordering is unavailable on legacy docs/indexes
+          fallbackUnsub = onSnapshot(
+            query(collection(db, 'users'), limit(500)),
+            (snap) => handleUsersSnap(snap.docs as { id: string; data: () => Record<string, unknown> }[]),
+            (fbErr) => {
+              if (!active) return;
+              const msg = fbErr.message || 'Unable to load client activations.';
+              setLoadError(msg);
+              onToast('error', msg);
+              setLoading(false);
+            },
+          );
+          return;
+        }
+        const msg = err.message || 'Unable to load client activations.';
+        setLoadError(msg);
+        onToast('error', msg);
+        setLoading(false);
+      },
+    );
+
+    return () => {
+      active = false;
+      unsub();
+      if (fallbackUnsub) fallbackUnsub();
+    };
+  }, [firebaseUser, hasPermission, isAdmin, onToast, retryNonce]);
 
   useEffect(() => {
     if (initialClientUid) setSelectedUid(initialClientUid);
@@ -349,6 +430,25 @@ export function ClientActivationManagement({
           </button>
         </div>
       </div>
+
+      {loadError && (
+        <div className="rounded-2xl bg-rose-500/12 border border-rose-500/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-rose-200">
+            <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold text-rose-100">Unable to sync client activation queue</p>
+              <p className="text-rose-200/90 mt-0.5">{loadError}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setRetryNonce((n) => n + 1)}
+            className="glass-btn px-3 py-1.5 text-xs font-semibold text-rose-100 rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* KPI Filter Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import {
+  AlertTriangle,
   Check,
   Copy,
   Gift,
@@ -11,6 +13,7 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
+import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import {
   buildReferralLink,
@@ -66,10 +69,12 @@ export function ReferAndEarnView({ onToast }: ReferAndEarnViewProps) {
   const [rewards, setRewards] = useState<ReferralRewardRecord[]>([]);
   const [copiedField, setCopiedField] = useState<'code' | 'link' | null>(null);
   const [activeSubTab, setActiveSubTab] = useState<'referrals' | 'rewards'>('referrals');
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     if (!firebaseUser) return;
     setLoading(true);
+    setLoadError(null);
     try {
       const bundle = await loadClientReferAndEarnBundle(
         firebaseUser.uid,
@@ -80,7 +85,9 @@ export function ReferAndEarnView({ onToast }: ReferAndEarnViewProps) {
       setReferrals(bundle.referrals);
       setRewards(bundle.rewards);
     } catch (err) {
-      onToast('error', (err as Error)?.message || 'Failed to load referral programme data.');
+      const msg = (err as Error)?.message || 'Failed to load referral programme data.';
+      setLoadError(msg);
+      onToast('error', msg);
     } finally {
       setLoading(false);
     }
@@ -89,6 +96,35 @@ export function ReferAndEarnView({ onToast }: ReferAndEarnViewProps) {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    if (!firebaseUser) return;
+    const unsubRef = onSnapshot(
+      query(collection(db, 'clientReferrals'), where('referrerUid', '==', firebaseUser.uid), limit(100)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<ClientReferralRecord, 'id'>) }))
+          .sort((a, b) => (b.registeredAtIso || '').localeCompare(a.registeredAtIso || ''));
+        setReferrals(list);
+        setLoadError(null);
+      },
+      (err) => setLoadError(err.message || 'Unable to sync your referral count right now.'),
+    );
+    const unsubRewards = onSnapshot(
+      query(collection(db, 'referralRewards'), where('referrerUid', '==', firebaseUser.uid), limit(100)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<ReferralRewardRecord, 'id'>) }))
+          .sort((a, b) => (b.createdAtIso || '').localeCompare(a.createdAtIso || ''));
+        setRewards(list);
+      },
+      () => undefined,
+    );
+    return () => {
+      unsubRef();
+      unsubRewards();
+    };
+  }, [firebaseUser]);
 
   const referralLink = myCode ? buildReferralLink(myCode.code) : '';
   const whatsappUrl = myCode ? buildWhatsAppShareUrl(myCode.code) : '#';
@@ -170,6 +206,22 @@ export function ReferAndEarnView({ onToast }: ReferAndEarnViewProps) {
           Refresh
         </button>
       </div>
+
+      {loadError && (
+        <div className="rounded-2xl p-4 bg-rose-500/12 border border-rose-500/35 text-xs text-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-300" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            className="glass-btn px-3 py-1.5 rounded-xl text-xs font-semibold text-rose-100 cursor-pointer shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {settings && !settings.enabled && (
         <div className="rounded-2xl p-4 bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-3">

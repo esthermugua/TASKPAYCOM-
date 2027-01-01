@@ -13,6 +13,11 @@ import {
   purgeStaleRegistrationStorage,
 } from '../../lib/registration';
 import { recordClientPoliciesViaBackend } from '../../lib/activationChecklist';
+import {
+  advanceReferralProfileCompleted,
+  normalizeReferralCode,
+  recordReferralAttributionOnce,
+} from '../../lib/referrals';
 import { POLICY_DEFAULT_VERSION } from '../../data/policies/types';
 import { AmbientBackdrop } from '../AmbientBackdrop';
 import { BrandMark } from '../BrandMark';
@@ -111,6 +116,15 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         timestampIso: nowIso,
       });
 
+      let pendingRef = '';
+      try {
+        pendingRef = window.localStorage.getItem('taskpaycom_pending_ref') || '';
+      } catch {
+        pendingRef = '';
+      }
+      const existingRef = normalizeReferralCode(profile?.referralCodeUsed || '');
+      const cleanRef = existingRef || normalizeReferralCode(pendingRef);
+
       const batch = writeBatch(db);
       const userRef = doc(db, 'users', firebaseUser.uid);
       batch.update(userRef, {
@@ -135,6 +149,7 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         accountLifecycleStatus: 'pending_activation',
         registrationReference: refNumber,
         registrationSubmittedAt: profile?.registrationSubmittedAt || nowIso,
+        ...(!existingRef && cleanRef ? { referralCodeUsed: cleanRef.slice(0, 32) } : {}),
         registrationHistory: history,
         updatedAt: serverTimestamp(),
       });
@@ -157,6 +172,26 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
 
       await batch.commit();
 
+      let preservePendingRef = false;
+      if (firebaseUser.emailVerified) {
+        if (cleanRef) {
+          const attrRes = await recordReferralAttributionOnce({
+            referredUid: firebaseUser.uid,
+            referredName: cleanName,
+            referredEmail: userEmail,
+            rawCode: cleanRef,
+            registrationSource: String(profile?.registrationMethod || 'unknown'),
+            registeredAtIso: profile?.registrationSubmittedAt || nowIso,
+          }).catch(() => ({ recorded: false, alreadyExists: false, fatal: false }));
+          if (!attrRes.recorded && !attrRes.alreadyExists && !attrRes.fatal) {
+            preservePendingRef = true;
+          }
+        }
+        await advanceReferralProfileCompleted(firebaseUser.uid).catch(() => undefined);
+      } else if (cleanRef) {
+        preservePendingRef = true;
+      }
+
       void emitAdminRegistrationAlert({
         uid: firebaseUser.uid,
         event: 'submitted',
@@ -165,7 +200,22 @@ export function OnboardingFlow({ onComplete }: OnboardingFlowProps) {
         reference: refNumber,
       });
 
+      let savedRefBackup = '';
+      if (preservePendingRef) {
+        try {
+          savedRefBackup = window.localStorage.getItem('taskpaycom_pending_ref') || cleanRef;
+        } catch {
+          savedRefBackup = cleanRef;
+        }
+      }
       purgeStaleRegistrationStorage(firebaseUser.uid);
+      if (preservePendingRef && savedRefBackup) {
+        try {
+          window.localStorage.setItem('taskpaycom_pending_ref', savedRefBackup);
+        } catch {
+          // ignore
+        }
+      }
       await refreshAccount();
 
       onComplete(

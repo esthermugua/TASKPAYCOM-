@@ -1046,7 +1046,8 @@ export function registerActivationRoutes(app: Express): void {
       return;
     }
     const cFields = clientRes.doc.fields;
-    if (getStr(cFields, 'role') !== 'client') {
+    const cRole = getStr(cFields, 'role');
+    if (cRole && cRole !== 'client') {
       res.status(400).json({ error: 'Reviewer assignment only applies to client accounts.' });
       return;
     }
@@ -1216,7 +1217,8 @@ export function registerActivationRoutes(app: Express): void {
       return;
     }
     const u = userRes.doc.fields;
-    if (getStr(u, 'role') !== 'client') {
+    const targetRole = getStr(u, 'role');
+    if (targetRole && targetRole !== 'client') {
       res.status(400).json({ error: 'Manual activation actions only apply to client accounts.' });
       return;
     }

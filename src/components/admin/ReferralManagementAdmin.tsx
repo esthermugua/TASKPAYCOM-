@@ -1,20 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { collection, limit, onSnapshot, query } from 'firebase/firestore';
 import { jsPDF } from 'jspdf';
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
   FileText,
   Flag,
+  Link2,
   Loader2,
   RefreshCw,
   Search,
   X,
   XCircle,
 } from 'lucide-react';
+import { db } from '../../lib/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import {
   loadAllReferralAdminData,
   qualifyAndRewardReferralAtomic,
+  reconcileMissingReferralsAsAdmin,
   rejectOrFlagReferralAtomic,
   saveReferralSettingsWithAudit,
 } from '../../lib/referrals';
@@ -95,9 +100,12 @@ export function ReferralManagementAdmin({
   const [formFraudReview, setFormFraudReview] = useState(true);
   const [formReason, setFormReason] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reconciling, setReconciling] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const data = await loadAllReferralAdminData();
       setSettings(data.settings);
@@ -114,7 +122,9 @@ export function ReferralManagementAdmin({
       setFormReqProfile(data.settings.requireProfileCompletion);
       setFormFraudReview(data.settings.fraudReviewEnabled);
     } catch (err) {
-      onToast('error', (err as Error)?.message || 'Failed to load referral management data.');
+      const msg = (err as Error)?.message || 'Failed to load referral management data.';
+      setLoadError(msg);
+      onToast('error', msg);
     } finally {
       setLoading(false);
     }
@@ -123,6 +133,61 @@ export function ReferralManagementAdmin({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    const sortDesc = <T extends { createdAtIso?: string; registeredAtIso?: string }>(arr: T[]) =>
+      arr.sort((a, b) =>
+        (b.createdAtIso || b.registeredAtIso || '').localeCompare(a.createdAtIso || a.registeredAtIso || ''),
+      );
+    const unsubRef = onSnapshot(
+      query(collection(db, 'clientReferrals'), limit(500)),
+      (snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ClientReferralRecord, 'id'>) }));
+        setReferrals(sortDesc(list));
+        setLoadError(null);
+      },
+      (err) => setLoadError(err.message || 'Unable to stream referral records.'),
+    );
+    const unsubRewards = onSnapshot(
+      query(collection(db, 'referralRewards'), limit(500)),
+      (snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ReferralRewardRecord, 'id'>) }));
+        setRewards(sortDesc(list));
+      },
+      (err) => console.warn('referralRewards listener error:', err.message),
+    );
+    return () => {
+      unsubRef();
+      unsubRewards();
+    };
+  }, []);
+
+  const handleReconcile = async () => {
+    if (!firebaseUser) return;
+    setReconciling(true);
+    try {
+      const res = await reconcileMissingReferralsAsAdmin({
+        uid: firebaseUser.uid,
+        email: firebaseUser.email || 'admin',
+      });
+      if (res.errors.length > 0) {
+        onToast(
+          'error',
+          `Reconciled ${res.created} referral(s) (${res.errors.length} error(s)). Scanned ${res.scanned} attributed client(s).`,
+        );
+      } else {
+        onToast(
+          'success',
+          `Reconciliation complete: ${res.created} created, ${res.skippedAlreadyAttributed} already tracked, ${res.skippedInvalidOrSelf} invalid/self skipped.`,
+        );
+      }
+      await refresh();
+    } catch (err) {
+      onToast('error', (err as Error)?.message || 'Failed to reconcile referral records.');
+    } finally {
+      setReconciling(false);
+    }
+  };
 
   const kpis = useMemo(() => {
     const total = referrals.length;
@@ -336,6 +401,15 @@ export function ReferralManagementAdmin({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            disabled={reconciling}
+            onClick={() => void handleReconcile()}
+            className="glass-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-[#00D98B] cursor-pointer disabled:opacity-60"
+          >
+            {reconciling ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Link2 className="w-3.5 h-3.5" />}
+            Reconcile Verified Referral Links
+          </button>
+          <button
+            type="button"
             onClick={exportReferralsCsv}
             className="glass-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-[#CBD5E1] cursor-pointer"
           >
@@ -360,6 +434,25 @@ export function ReferralManagementAdmin({
           </button>
         </div>
       </div>
+
+      {loadError && (
+        <div className="rounded-2xl bg-rose-500/12 border border-rose-500/35 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs text-rose-200">
+            <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold text-rose-100">Unable to sync referral records</p>
+              <p className="text-rose-200/90 mt-0.5">{loadError}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            className="glass-btn px-3 py-1.5 text-xs font-semibold text-rose-100 rounded-xl whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Sub-navigation */}
       <div className="flex flex-wrap gap-2">
@@ -473,10 +566,18 @@ export function ReferralManagementAdmin({
                         <p>{r.referralRef}</p>
                         <p className="text-[10px] text-[#00D98B]">{r.referralCode}</p>
                       </td>
-                      <td className="px-4 py-3 font-semibold text-[#F8FAFC]">{r.referrerName}</td>
+                      <td className="px-4 py-3">
+                        <p className="font-semibold text-[#F8FAFC]">{r.referrerName}</p>
+                        <p className="text-[10px] font-mono text-[#64748B]" title={r.referrerUid}>
+                          {r.referrerUid.slice(0, 12)}…
+                        </p>
+                      </td>
                       <td className="px-4 py-3">
                         <p className="font-semibold text-[#F8FAFC]">{r.referredName}</p>
                         <p className="text-[10px] text-[#64748B]">{r.referredEmail}</p>
+                        <p className="text-[10px] font-mono text-[#64748B]" title={r.referredUid}>
+                          {r.referredUid.slice(0, 12)}…
+                        </p>
                       </td>
                       <td className="px-4 py-3">
                         <span className="font-semibold text-[#CBD5E1]">

@@ -329,7 +329,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       const nowIso = new Date().toISOString();
       const cleanPhone = (savedDraft?.phone || '').trim().slice(0, 40);
-      const cleanRef = savedDraft?.referralCode ? normalizeReferralCode(savedDraft.referralCode) : '';
+      let rawRef = savedDraft?.referralCode || '';
+      if (!rawRef) {
+        try {
+          rawRef = window.localStorage.getItem('taskpaycom_pending_ref') || '';
+        } catch {
+          rawRef = '';
+        }
+      }
+      const cleanRef = rawRef ? normalizeReferralCode(rawRef) : '';
 
       const payload: Record<string, unknown> = {
         uid: user.uid,
@@ -515,27 +523,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       if (isVerified && initialRole === 'client') {
         void ensureClientReferralCode(user.uid, String(payload.displayName || 'TASKPAY Client')).catch(() => undefined);
-        let pendingRef = savedDraft?.referralCode || '';
-        if (!pendingRef) {
-          try {
-            pendingRef = window.localStorage.getItem('taskpaycom_pending_ref') || '';
-          } catch {
-            pendingRef = '';
-          }
-        }
-        const cleanRef = normalizeReferralCode(pendingRef);
         if (cleanRef) {
           void recordReferralAttributionOnce({
             referredUid: user.uid,
             referredName: String(payload.displayName || 'Client'),
             referredEmail: email,
             rawCode: cleanRef,
+            registrationSource: String(payload.registrationMethod || 'unknown'),
+            registeredAtIso: nowIso,
           })
-            .then(() => {
-              try {
-                window.localStorage.removeItem('taskpaycom_pending_ref');
-              } catch {
-                // ignore
+            .then((res) => {
+              if (res.recorded || res.alreadyExists || res.fatal) {
+                try {
+                  window.localStorage.removeItem('taskpaycom_pending_ref');
+                } catch {
+                  // ignore
+                }
               }
             })
             .catch((err) => console.warn('Referral attribution skipped:', err));
@@ -618,6 +621,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      let pendingDraftRef = '';
+      try {
+        const rawDraft = window.localStorage.getItem(`taskpaycom_reg_draft_${user.uid}`);
+        if (rawDraft) {
+          const parsed = JSON.parse(rawDraft) as Partial<RegistrationDraft>;
+          pendingDraftRef = parsed.referralCode || '';
+        }
+      } catch {
+        pendingDraftRef = '';
+      }
+      if (!pendingDraftRef) {
+        try {
+          pendingDraftRef = window.localStorage.getItem('taskpaycom_pending_ref') || '';
+        } catch {
+          pendingDraftRef = '';
+        }
+      }
+      const existingRefCode = normalizeReferralCode(existing.referralCodeUsed || '');
+      const candidateRefCode = existingRefCode || normalizeReferralCode(pendingDraftRef);
+
       const updates: Record<string, unknown> = {
         emailVerified: isVerified,
         lastLoginAt: serverTimestamp(),
@@ -625,6 +648,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       };
       if (email && existing.email !== email) {
         updates.email = email.slice(0, 160);
+      }
+      if (!existingRefCode && candidateRefCode && existing.role === 'client') {
+        updates.referralCodeUsed = candidateRefCode.slice(0, 32);
       }
       if (isBootstrappedOwner && existing.role !== 'super_admin') {
         updates.role = 'super_admin';
@@ -654,6 +680,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       const effectiveRole: UserRole = isBootstrappedOwner ? 'super_admin' : existing.role;
+      if (isVerified && effectiveRole === 'client') {
+        void ensureClientReferralCode(
+          user.uid,
+          String(existing.displayName || user.displayName || 'TASKPAY Client'),
+        ).catch(() => undefined);
+
+        if (candidateRefCode) {
+          void recordReferralAttributionOnce({
+            referredUid: user.uid,
+            referredName: String(existing.displayName || user.displayName || 'Client'),
+            referredEmail: email || existing.email || '',
+            rawCode: candidateRefCode,
+            registrationSource: String(existing.registrationMethod || 'unknown'),
+            registeredAtIso: existing.registrationSubmittedAt || undefined,
+          })
+            .then((res) => {
+              if (res.recorded || res.alreadyExists || res.fatal) {
+                try {
+                  window.localStorage.removeItem('taskpaycom_pending_ref');
+                } catch {
+                  // ignore
+                }
+              }
+            })
+            .catch((err) => console.warn('Referral attribution sync skipped:', err));
+        }
+      }
+
       if (email) {
         const blocked = existing.status !== 'active';
         void writeAuthLogSafe({
