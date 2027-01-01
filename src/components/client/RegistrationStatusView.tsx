@@ -31,6 +31,12 @@ import {
   resubmitClientCorrections,
 } from '../../lib/registration';
 import { DEFAULT_MEMBERSHIP_SETTINGS } from '../../lib/membership';
+import {
+  autoActivateClientAccount,
+  recordClientPoliciesViaBackend,
+} from '../../lib/activationChecklist';
+import { loadUserAcceptances } from '../../lib/policyAcceptance';
+import { POLICY_DEFAULT_VERSION } from '../../data/policies/types';
 import type { UserProfile } from '../../types';
 import type { ClientMembershipRecord, MembershipSettings } from '../../types/membershipReferral';
 import { AmbientBackdrop } from '../AmbientBackdrop';
@@ -86,6 +92,14 @@ export function RegistrationStatusView({
   const [error, setError] = useState<string | null>(null);
   const [fieldValues, setFieldValues] = useState<Record<string, string>>({});
   const [resubmitting, setResubmitting] = useState(false);
+  const [policyDocsState, setPolicyDocsState] = useState<{
+    checked: boolean;
+    termsRecorded: boolean;
+    privacyRecorded: boolean;
+  }>({ checked: false, termsRecorded: true, privacyRecorded: true });
+  const [acceptTerms, setAcceptTerms] = useState(false);
+  const [acceptPrivacy, setAcceptPrivacy] = useState(false);
+  const [savingPolicies, setSavingPolicies] = useState(false);
 
   const uid = firebaseUser?.uid || '';
 
@@ -127,6 +141,29 @@ export function RegistrationStatusView({
       unsubSettings();
     };
   }, [uid]);
+
+  useEffect(() => {
+    if (!uid || !firebaseUser?.emailVerified) {
+      setPolicyDocsState({ checked: false, termsRecorded: true, privacyRecorded: true });
+      return;
+    }
+    let cancelled = false;
+    void loadUserAcceptances(uid)
+      .then((records) => {
+        if (cancelled) return;
+        const termsRecorded = records.some((r) => r.policyId === 'TP-GEN-001' && r.status === 'accepted');
+        const privacyRecorded = records.some((r) => r.policyId === 'TP-GEN-002' && r.status === 'accepted');
+        setPolicyDocsState({ checked: true, termsRecorded, privacyRecorded });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPolicyDocsState({ checked: true, termsRecorded: true, privacyRecorded: true });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [uid, firebaseUser?.emailVerified]);
 
   useEffect(() => {
     if (!uid) return;
@@ -271,6 +308,70 @@ export function RegistrationStatusView({
     }
   };
 
+  const handleCompletePolicies = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!liveProfile || !uid || !acceptTerms || !acceptPrivacy) return;
+    setSavingPolicies(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const rec = await recordClientPoliciesViaBackend({
+        termsVersion: liveProfile.termsVersion || POLICY_DEFAULT_VERSION,
+        privacyVersion: liveProfile.privacyVersion || POLICY_DEFAULT_VERSION,
+        event: 'reacceptance',
+      });
+      if (!rec.recorded) {
+        const msg = rec.error || 'Unable to record your policy acceptance right now.';
+        setError(msg);
+        onToast?.('error', msg);
+        return;
+      }
+      setPolicyDocsState({ checked: true, termsRecorded: true, privacyRecorded: true });
+      await refreshAccount();
+      const act = await autoActivateClientAccount({
+        uid,
+        email: liveProfile.email || firebaseUser?.email || '',
+        profile: {
+          ...liveProfile,
+          termsAccepted: true,
+          privacyAccepted: true,
+          termsVersion: rec.termsVersion || POLICY_DEFAULT_VERSION,
+          privacyVersion: rec.privacyVersion || POLICY_DEFAULT_VERSION,
+        },
+      });
+      if (act.activated) {
+        const msg = 'Terms & Privacy Policy recorded. Your account is now active — welcome to TASKPAY.COM!';
+        setNotice(msg);
+        onToast?.('success', msg);
+        await refreshAccount();
+        onEnterWorkplace?.();
+      } else {
+        const msg = 'Policy acceptance recorded. Complete any remaining essential requirement shown below to activate.';
+        setNotice(msg);
+        onToast?.('success', msg);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save policy acceptance.';
+      setError(msg);
+      onToast?.('error', msg);
+    } finally {
+      setSavingPolicies(false);
+    }
+  };
+
+  const needsPolicyCompletion =
+    Boolean(firebaseUser?.emailVerified) &&
+    liveProfile?.role === 'client' &&
+    liveProfile?.status !== 'suspended' &&
+    liveProfile?.status !== 'disabled' &&
+    liveProfile?.approvalStatus !== 'rejected' &&
+    !isActiveState &&
+    (
+      !liveProfile?.termsAccepted ||
+      !liveProfile?.privacyAccepted ||
+      (policyDocsState.checked && (!policyDocsState.termsRecorded || !policyDocsState.privacyRecorded))
+    );
+
   const refNumber = getRegistrationReference(liveProfile);
   const historyList = [...(liveProfile?.registrationHistory || [])].reverse();
 
@@ -381,6 +482,65 @@ export function RegistrationStatusView({
         </div>
       )}
 
+      {/* Safe existing-client Terms & Privacy Policy completion card */}
+      {needsPolicyCompletion && (
+        <form onSubmit={(e) => void handleCompletePolicies(e)} className="glass-panel rounded-2xl p-6 space-y-4 border border-[#00D98B]/30">
+          <div className="flex items-start gap-3">
+            <ShieldCheck className="w-5 h-5 text-[#00D98B] shrink-0 mt-0.5" />
+            <div>
+              <h2 className="text-sm font-bold text-[#F8FAFC]">
+                Complete Terms &amp; Privacy Acceptance
+              </h2>
+              <p className="text-xs text-[#94A3B8] mt-1 leading-relaxed">
+                Your existing account and data are completely preserved. Confirm both agreements below to save your verified acceptance records (version <span className="font-mono text-[#CBD5E1]">v{liveProfile?.termsVersion || POLICY_DEFAULT_VERSION}</span>) and unlock automatic activation into your workplace.
+              </p>
+            </div>
+          </div>
+          <div className="space-y-2.5 pt-1">
+            <label className="flex items-start gap-2.5 text-xs text-[#CBD5E1] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={acceptTerms}
+                onChange={(e) => setAcceptTerms(e.target.checked)}
+                className="accent-[#00D98B] mt-0.5"
+              />
+              <span>
+                I have read and accept the{' '}
+                <a href="/policies/TP-GEN-001" className="text-[#38BDF8] hover:underline font-medium">
+                  TASKPAY.COM Terms and Conditions (v{liveProfile?.termsVersion || POLICY_DEFAULT_VERSION})
+                </a>
+                .
+              </span>
+            </label>
+            <label className="flex items-start gap-2.5 text-xs text-[#CBD5E1] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={acceptPrivacy}
+                onChange={(e) => setAcceptPrivacy(e.target.checked)}
+                className="accent-[#00D98B] mt-0.5"
+              />
+              <span>
+                I acknowledge and accept the{' '}
+                <a href="/policies/TP-GEN-002" className="text-[#38BDF8] hover:underline font-medium">
+                  Client Privacy Policy (v{liveProfile?.privacyVersion || POLICY_DEFAULT_VERSION})
+                </a>
+                .
+              </span>
+            </label>
+          </div>
+          <div className="flex justify-end pt-1">
+            <button
+              type="submit"
+              disabled={!acceptTerms || !acceptPrivacy || savingPolicies}
+              className="cta-emerald-glow inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#00D98B] hover:bg-[#0BE897] text-[#050A12] text-xs font-bold disabled:opacity-50 cursor-pointer"
+            >
+              {savingPolicies ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+              {savingPolicies ? 'Recording & Activating...' : 'Accept & Activate My Account'}
+            </button>
+          </div>
+        </form>
+      )}
+
       {/* Corrections Requested Editable Form (ONLY flagged fields) */}
       {liveProfile?.approvalStatus === 'changes_requested' && liveProfile.correctionRequest && (
         <form onSubmit={(e) => void handleResubmit(e)} className="glass-panel rounded-2xl p-6 space-y-4 border border-amber-500/30">
@@ -452,10 +612,10 @@ export function RegistrationStatusView({
         </form>
       )}
 
-      {/* Two-column Tracker & 7-Condition Readiness Grid */}
+      {/* Two-column Tracker & 5 Essential Activation Requirements */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="glass-panel rounded-2xl p-6 space-y-4">
-          <h2 className="text-sm font-bold text-[#F8FAFC]">Verification &amp; Approval Timeline</h2>
+          <h2 className="text-sm font-bold text-[#F8FAFC]">Verification &amp; Activation Timeline</h2>
           <div className="space-y-3">
             {computed.steps.map((step) => {
               const icon =
@@ -493,7 +653,7 @@ export function RegistrationStatusView({
 
         <div className="glass-panel rounded-2xl p-6 space-y-4">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-[#F8FAFC]">Workplace Access Conditions</h2>
+            <h2 className="text-sm font-bold text-[#F8FAFC]">Five Essential Activation Requirements</h2>
             <span className="text-[11px] font-semibold text-[#94A3B8]">
               {computed.conditions.filter((c) => c.passed).length}/{computed.conditions.length} Passed
             </span>

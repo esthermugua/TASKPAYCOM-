@@ -747,7 +747,7 @@ service cloud.firestore {
               'joinReason', 'preferredContact', 'businessName', 'businessCategory',
               'businessLocation', 'businessWebsite', 'businessRegNumber',
               'staffIdNumber', 'adminIdNumber', 'termsAccepted', 'privacyAccepted',
-              'termsAcceptedAt', 'privacyAcceptedAt', 'termsVersion', 'privacyVersion',
+              'termsAcceptedAt', 'privacyAcceptedAt', 'termsVersion', 'privacyVersion', 'policyAcceptancesVerifiedAt',
               'accuracyConfirmed', 'accuracyConfirmedAt', 'onboardingStep',
               'currency', 'email', 'emailVerified', 'onboardingComplete',
               'registrationReference', 'registrationSubmittedAt', 'emailVerifiedAt',
@@ -780,7 +780,7 @@ service cloud.firestore {
               'emailVerifiedAt', 'resubmittedAt', 'correctionRequest',
               'referralCodeUsed', 'registrationHistory', 'policyAcceptancesVerifiedAt', 'updatedAt'
             ])) ||
-          // Tier 2A-AutoActivate: Verified client self-activation ONLY into ACTIVE_REVIEW_PENDING (never ACTIVE_VERIFIED, never clearing suspension/correction)
+          // Tier 2A-AutoActivate: Verified client self-activation ONLY into ACTIVE_REVIEW_PENDING (requires immutable policyAcceptances records, never ACTIVE_VERIFIED, never clearing suspension/correction)
           (isOwner(userId)
             && existing().role == 'client'
             && existing().status == 'active'
@@ -795,6 +795,11 @@ service cloud.firestore {
             && ('privacyVersion' in incoming()) && incoming().privacyVersion.size() >= 1
             && ('termsAcceptedAt' in incoming()) && incoming().termsAcceptedAt.size() >= 1
             && ('privacyAcceptedAt' in incoming()) && incoming().privacyAcceptedAt.size() >= 1
+            && (
+              (exists(/databases/$(database)/documents/policyAcceptances/$(userId + '__TP-GEN-001__' + incoming().termsVersion.replace('[^a-zA-Z0-9_-]', '_')))
+                && exists(/databases/$(database)/documents/policyAcceptances/$(userId + '__TP-GEN-002__' + incoming().privacyVersion.replace('[^a-zA-Z0-9_-]', '_'))))
+              || (('accountLifecycleStatus' in existing()) && existing().accountLifecycleStatus == 'ACTIVE_REVIEW_PENDING')
+            )
             && (!('emailVerified' in incoming().diff(existing()).affectedKeys()) || incoming().emailVerified == true)
             && (!('postActivationReviewStatus' in incoming().diff(existing()).affectedKeys()) || incoming().postActivationReviewStatus in ['pending', 'in_review'])
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -903,6 +908,11 @@ service cloud.firestore {
         && incoming().id == withdrawalId
         && incoming().userId == request.auth.uid
         && incoming().status == 'pending'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+        && (
+          (('phoneVerified' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.phoneVerified == true)
+          || (('phoneVerificationStatus' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.phoneVerificationStatus == 'verified')
+        )
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isAdminOrAbove()
@@ -1384,6 +1394,7 @@ service cloud.firestore {
       allow list: if isAdminOrAbove() || (isVerifiedUser() && resource.data.userId == request.auth.uid);
       allow create: if isVerifiedUser()
         && isValidId(acceptanceId)
+        && acceptanceId.matches('^' + request.auth.uid + '__.*')
         && incoming().keys().hasAll(['userId', 'clientName', 'policyId', 'policyTitle', 'policyVersion', 'status', 'event', 'acceptedAt'])
         && incoming().keys().hasOnly(['userId', 'clientName', 'policyId', 'policyTitle', 'policyVersion', 'status', 'event', 'acceptedAt'])
         && incoming().userId == request.auth.uid

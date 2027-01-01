@@ -172,17 +172,9 @@ export function evaluateActivationChecklist(params: {
 
   const termsAccepted = Boolean(isLegacy || profile?.termsAccepted === true);
   const privacyAccepted = Boolean(isLegacy || profile?.privacyAccepted === true);
-  const termsMetaOk = Boolean(
-    isLegacy ||
-      (profile?.termsVersion && profile?.termsAcceptedAt) ||
-      policyDocs.termsExists,
+  const policiesAccepted = Boolean(
+    isLegacy || (termsAccepted && privacyAccepted && policyDocs.termsExists && policyDocs.privacyExists),
   );
-  const privacyMetaOk = Boolean(
-    isLegacy ||
-      (profile?.privacyVersion && profile?.privacyAcceptedAt) ||
-      policyDocs.privacyExists,
-  );
-  const policiesAccepted = termsAccepted && privacyAccepted && termsMetaOk && privacyMetaOk;
 
   const notSuspended = Boolean(
     profile && profile.status !== 'suspended' && profile.status !== 'disabled',
@@ -478,10 +470,10 @@ export async function loadClientActivationBundle(clientUid: string): Promise<{
   }
 
   const termsData = termsSnap
-    ? (termsSnap.data() as { policyVersion?: string; version?: string; status?: string; acceptedAt?: unknown; acceptedAtIso?: string })
+    ? (termsSnap.data() as { userId?: string; policyVersion?: string; version?: string; status?: string; acceptedAt?: unknown; acceptedAtIso?: string })
     : null;
   const privacyData = privacySnap
-    ? (privacySnap.data() as { policyVersion?: string; version?: string; status?: string; acceptedAt?: unknown; acceptedAtIso?: string })
+    ? (privacySnap.data() as { userId?: string; policyVersion?: string; version?: string; status?: string; acceptedAt?: unknown; acceptedAtIso?: string })
     : null;
 
   const links: WorkplaceAccessLinkRecord[] = linksSnap
@@ -494,8 +486,20 @@ export async function loadClientActivationBundle(clientUid: string): Promise<{
     profile,
     privateProfile: privSnap && privSnap.exists() ? (privSnap.data() as UserPrivateProfile) : null,
     policyDocs: {
-      termsExists: Boolean(termsData && (termsData.status === 'accepted' || !termsData.status)),
-      privacyExists: Boolean(privacyData && (privacyData.status === 'accepted' || !privacyData.status)),
+      termsExists: Boolean(
+        termsData &&
+          termsData.status === 'accepted' &&
+          (!termsData.userId || termsData.userId === clientUid) &&
+          (termsData.policyVersion || termsData.version) &&
+          extractPolicyTimestamp(termsData),
+      ),
+      privacyExists: Boolean(
+        privacyData &&
+          privacyData.status === 'accepted' &&
+          (!privacyData.userId || privacyData.userId === clientUid) &&
+          (privacyData.policyVersion || privacyData.version) &&
+          extractPolicyTimestamp(privacyData),
+      ),
       termsVersion: termsData?.policyVersion || termsData?.version,
       privacyVersion: privacyData?.policyVersion || privacyData?.version,
       termsAt: extractPolicyTimestamp(termsData),
@@ -514,6 +518,60 @@ export async function loadClientActivationBundle(clientUid: string): Promise<{
  * Calls POST /api/activation/auto-activate which validates all 5 checks against live Firestore
  * and Firebase Auth claims, and commits ACTIVE_REVIEW_PENDING (never ACTIVE_VERIFIED).
  */
+/**
+ * Records persistent immutable Terms (TP-GEN-001) and Privacy (TP-GEN-002) acceptance
+ * records via the verified backend endpoint POST /api/activation/record-policies.
+ * Used both during registration and to safely complete missing acceptances on existing accounts.
+ */
+export async function recordClientPoliciesViaBackend(params: {
+  termsVersion?: string;
+  privacyVersion?: string;
+  event?: 'registration' | 'reacceptance' | 'manual';
+}): Promise<{
+  recorded: boolean;
+  termsVersion?: string;
+  privacyVersion?: string;
+  acceptedAtIso?: string;
+  error?: string;
+}> {
+  try {
+    const res = await authedFetch('/api/activation/record-policies', {
+      method: 'POST',
+      body: JSON.stringify({
+        termsAccepted: true,
+        privacyAccepted: true,
+        termsVersion: params.termsVersion || POLICY_DEFAULT_VERSION,
+        privacyVersion: params.privacyVersion || POLICY_DEFAULT_VERSION,
+        event: params.event || 'reacceptance',
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      recorded?: boolean;
+      termsVersion?: string;
+      privacyVersion?: string;
+      acceptedAtIso?: string;
+      error?: string;
+    };
+    if (!res.ok || !data.recorded) {
+      return {
+        recorded: false,
+        error: data.error || 'Unable to record verified policy acceptance right now.',
+      };
+    }
+    return {
+      recorded: true,
+      termsVersion: data.termsVersion,
+      privacyVersion: data.privacyVersion,
+      acceptedAtIso: data.acceptedAtIso,
+    };
+  } catch (err) {
+    return {
+      recorded: false,
+      error: err instanceof Error ? err.message : 'Network error recording policy acceptance.',
+    };
+  }
+}
+
 export async function autoActivateClientAccount(params: {
   uid: string;
   email: string;
@@ -541,7 +599,8 @@ export async function autoActivateClientAccount(params: {
       error?: string;
     };
 
-    if (!res.ok || !data.activated) {
+    // Never allow client-side self-activation fallback: only backend-verified commits succeed.
+    if (!res.ok || !data.activated || (!data.alreadyActive && !data.committedOnServer)) {
       return {
         activated: false,
         lifecycleStatus: data.lifecycleStatus,
@@ -551,30 +610,6 @@ export async function autoActivateClientAccount(params: {
     }
 
     const nowIso = data.activatedAtIso || new Date().toISOString();
-
-    // If server REST commit did not complete, fall back to rules-enforced client update
-    // (Firestore Tier 2A-AutoActivate enforces identical constraints: email_verified, ownership, ACTIVE_REVIEW_PENDING only).
-    if (!data.alreadyActive && !data.committedOnServer) {
-      const history = appendHistoryEntry(params.profile.registrationHistory, {
-        stage: 'active_review_pending',
-        title: 'Account automatically activated',
-        detail: 'All five essential activation checks passed. Basic workplace access granted pending post-activation review.',
-        actorEmail: params.email,
-        timestampIso: nowIso,
-      });
-      await updateDoc(doc(db, 'users', params.uid), {
-        accountLifecycleStatus: 'ACTIVE_REVIEW_PENDING',
-        activatedAt: nowIso,
-        workplaceAccessGrantedAt: nowIso,
-        emailVerified: true,
-        emailVerifiedAt: params.profile.emailVerifiedAt || nowIso,
-        onboardingComplete: true,
-        postActivationReviewStatus: params.profile.postActivationReviewStatus || 'pending',
-        policyAcceptancesVerifiedAt: nowIso,
-        registrationHistory: history,
-        updatedAt: serverTimestamp(),
-      });
-    }
 
     // Create a welcome notification idempotently (non-blocking)
     if (!data.alreadyActive) {

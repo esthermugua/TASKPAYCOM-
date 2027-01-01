@@ -172,6 +172,7 @@ async function fetchActiveBlockingRestriction(
 ): Promise<{ blocked: boolean; reason: string; status: string }> {
   try {
     const baseUrl = getFirestoreBaseUrl();
+    // Single-field filter avoids missing composite index errors and catches every restriction status
     const resp = await fetch(`${baseUrl}:runQuery`, {
       method: 'POST',
       headers: {
@@ -182,27 +183,13 @@ async function fetchActiveBlockingRestriction(
         structuredQuery: {
           from: [{ collectionId: 'clientRestrictions' }],
           where: {
-            compositeFilter: {
-              op: 'AND',
-              filters: [
-                {
-                  fieldFilter: {
-                    field: { fieldPath: 'clientUid' },
-                    op: 'EQUAL',
-                    value: { stringValue: clientUid },
-                  },
-                },
-                {
-                  fieldFilter: {
-                    field: { fieldPath: 'active' },
-                    op: 'EQUAL',
-                    value: { booleanValue: true },
-                  },
-                },
-              ],
+            fieldFilter: {
+              field: { fieldPath: 'clientUid' },
+              op: 'EQUAL',
+              value: { stringValue: clientUid },
             },
           },
-          limit: 10,
+          limit: 20,
         },
       }),
     });
@@ -211,6 +198,7 @@ async function fetchActiveBlockingRestriction(
     for (const row of rows) {
       const f = row.document?.fields;
       if (!f) continue;
+      if (f.active?.booleanValue === false) continue;
       const st = getStr(f, 'status').toUpperCase();
       if (BLOCKING_RESTRICTION_STATUSES.has(st)) {
         return {
@@ -305,12 +293,44 @@ function encodeHistoryList(existing: FirestoreValue | undefined, entry: {
   return { arrayValue: { values: merged } };
 }
 
+function isValidPolicyAcceptanceFields(
+  fields: Record<string, FirestoreValue> | undefined,
+  clientUid: string,
+): boolean {
+  if (!fields) return false;
+  const userIdOk = getStr(fields, 'userId') === clientUid;
+  const statusOk = getStr(fields, 'status') === 'accepted';
+  const versionOk = getStr(fields, 'policyVersion').trim().length >= 1;
+  const tsOk = Boolean(
+    fields.acceptedAt?.timestampValue ||
+      fields.acceptedAt?.stringValue ||
+      getStr(fields, 'acceptedAtIso'),
+  );
+  return userIdOk && statusOk && versionOk && tsOk;
+}
+
+function getPolicyTimestamp(fields: Record<string, FirestoreValue> | undefined): string {
+  return (
+    fields?.acceptedAt?.timestampValue ||
+    fields?.acceptedAt?.stringValue ||
+    getStr(fields, 'acceptedAtIso') ||
+    ''
+  );
+}
+
 async function checkPolicyAcceptanceDocs(
   clientUid: string,
   termsVersion: string,
   privacyVersion: string,
   idToken: string,
-): Promise<{ termsDocFound: boolean; privacyDocFound: boolean }> {
+): Promise<{
+  termsDocFound: boolean;
+  privacyDocFound: boolean;
+  termsVersion: string;
+  privacyVersion: string;
+  termsAcceptedAt: string;
+  privacyAcceptedAt: string;
+}> {
   const tVer = termsVersion || DEFAULT_POLICY_VERSION;
   const pVer = privacyVersion || DEFAULT_POLICY_VERSION;
 
@@ -319,24 +339,31 @@ async function checkPolicyAcceptanceDocs(
     fetchFirestoreDoc(`policyAcceptances/${encodeURIComponent(buildPolicyAcceptanceDocId(clientUid, 'TP-GEN-002', pVer))}`, idToken).catch(() => ({ ok: false, status: 500, doc: null })),
   ]);
 
-  let termsDocFound = Boolean(tPrimary.doc?.fields && getStr(tPrimary.doc.fields, 'status') === 'accepted');
-  let privacyDocFound = Boolean(pPrimary.doc?.fields && getStr(pPrimary.doc.fields, 'status') === 'accepted');
+  let termsFields = isValidPolicyAcceptanceFields(tPrimary.doc?.fields, clientUid) ? tPrimary.doc?.fields : undefined;
+  let privacyFields = isValidPolicyAcceptanceFields(pPrimary.doc?.fields, clientUid) ? pPrimary.doc?.fields : undefined;
 
   // Backward-compatible check for any legacy single-underscore doc IDs
-  if (!termsDocFound) {
+  if (!termsFields) {
     const tLegacy = await fetchFirestoreDoc(`policyAcceptances/${encodeURIComponent(buildLegacyPolicyAcceptanceDocId(clientUid, 'TP-GEN-001', tVer))}`, idToken).catch(() => ({ ok: false, status: 500, doc: null }));
-    if (tLegacy.doc?.fields && getStr(tLegacy.doc.fields, 'status') === 'accepted') {
-      termsDocFound = true;
+    if (isValidPolicyAcceptanceFields(tLegacy.doc?.fields, clientUid)) {
+      termsFields = tLegacy.doc?.fields;
     }
   }
-  if (!privacyDocFound) {
+  if (!privacyFields) {
     const pLegacy = await fetchFirestoreDoc(`policyAcceptances/${encodeURIComponent(buildLegacyPolicyAcceptanceDocId(clientUid, 'TP-GEN-002', pVer))}`, idToken).catch(() => ({ ok: false, status: 500, doc: null }));
-    if (pLegacy.doc?.fields && getStr(pLegacy.doc.fields, 'status') === 'accepted') {
-      privacyDocFound = true;
+    if (isValidPolicyAcceptanceFields(pLegacy.doc?.fields, clientUid)) {
+      privacyFields = pLegacy.doc?.fields;
     }
   }
 
-  return { termsDocFound, privacyDocFound };
+  return {
+    termsDocFound: Boolean(termsFields),
+    privacyDocFound: Boolean(privacyFields),
+    termsVersion: getStr(termsFields, 'policyVersion') || tVer,
+    privacyVersion: getStr(privacyFields, 'policyVersion') || pVer,
+    termsAcceptedAt: getPolicyTimestamp(termsFields),
+    privacyAcceptedAt: getPolicyTimestamp(privacyFields),
+  };
 }
 
 export interface ServerActivationEvaluation {
@@ -451,13 +478,12 @@ export async function evaluateServerActivationState(params: {
 
   const termsAcceptedFlag = isLegacy || getBool(u, 'termsAccepted');
   const privacyAcceptedFlag = isLegacy || getBool(u, 'privacyAccepted');
-  const termsMetaOk = Boolean(getStr(u, 'termsVersion') && getStr(u, 'termsAcceptedAt'));
-  const privacyMetaOk = Boolean(getStr(u, 'privacyVersion') && getStr(u, 'privacyAcceptedAt'));
   const policiesOk =
     isLegacy ||
     (termsAcceptedFlag &&
       privacyAcceptedFlag &&
-      ((termsMetaOk && privacyMetaOk) || (policyDocs.termsDocFound && policyDocs.privacyDocFound)));
+      policyDocs.termsDocFound &&
+      policyDocs.privacyDocFound);
 
   const notSuspended = accountStatus !== 'suspended' && accountStatus !== 'disabled';
   const notRejected = approvalStatus !== 'rejected';
@@ -485,10 +511,10 @@ export async function evaluateServerActivationState(params: {
     policies_accepted: {
       passed: policiesOk,
       detail: policiesOk
-        ? policyDocs.termsDocFound && policyDocs.privacyDocFound
-          ? 'Terms and Privacy Policy accepted with immutable acceptance records.'
-          : 'Terms and Privacy Policy accepted with recorded versions and timestamps.'
-        : 'Terms of Service and Privacy Policy acceptance with version and timestamp is required.',
+        ? isLegacy
+          ? 'Legacy active client account preserved.'
+          : 'Persistent Terms and Privacy Policy acceptance records verified with UID, versions, and server timestamps.'
+        : 'Persistent Terms and Privacy Policy acceptance records with versions and timestamps are required.',
     },
     no_security_restriction: {
       passed: noRestriction,
@@ -644,6 +670,151 @@ export function registerActivationRoutes(app: Express): void {
     });
   });
 
+  // 1b. Persistent server-verified recording of Terms and Privacy Policy acceptance (also supports safe completion for existing clients)
+  app.post('/api/activation/record-policies', async (req: Request, res: Response) => {
+    const caller = await verifyFirebaseBearerToken(req);
+    if (!caller) {
+      res.status(401).json({ recorded: false, error: 'Valid Firebase authentication token required.' });
+      return;
+    }
+    if (!caller.emailVerified) {
+      res.status(400).json({ recorded: false, error: 'Please verify your email address before recording policy acceptance.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      termsAccepted?: boolean;
+      privacyAccepted?: boolean;
+      termsVersion?: string;
+      privacyVersion?: string;
+      event?: 'registration' | 'reacceptance' | 'manual';
+    };
+    if (body.termsAccepted !== true || body.privacyAccepted !== true) {
+      res.status(400).json({
+        recorded: false,
+        error: 'Both Terms and Conditions and Privacy Policy must be explicitly accepted.',
+      });
+      return;
+    }
+
+    const termsVersion = String(body.termsVersion || DEFAULT_POLICY_VERSION).trim().slice(0, 40) || DEFAULT_POLICY_VERSION;
+    const privacyVersion = String(body.privacyVersion || DEFAULT_POLICY_VERSION).trim().slice(0, 40) || DEFAULT_POLICY_VERSION;
+    const event: 'registration' | 'reacceptance' | 'manual' =
+      body.event === 'registration' || body.event === 'reacceptance' ? body.event : 'reacceptance';
+
+    const userRes = await fetchFirestoreDoc(`users/${encodeURIComponent(caller.uid)}`, caller.idToken);
+    if (!userRes.ok || !userRes.doc?.fields) {
+      res.status(userRes.ok ? 404 : userRes.status).json({
+        recorded: false,
+        error: 'Main client profile document must exist before recording policy acceptance.',
+      });
+      return;
+    }
+    const u = userRes.doc.fields;
+    if (getStr(u, 'uid') !== caller.uid) {
+      res.status(403).json({ recorded: false, error: 'Authenticated UID does not match profile UID.' });
+      return;
+    }
+    const clientName = (getStr(u, 'displayName') || caller.email || 'Client').trim().slice(0, 160);
+    const nowIso = new Date().toISOString();
+
+    const termsDocId = buildPolicyAcceptanceDocId(caller.uid, 'TP-GEN-001', termsVersion);
+    const privacyDocId = buildPolicyAcceptanceDocId(caller.uid, 'TP-GEN-002', privacyVersion);
+    const [existingTerms, existingPrivacy] = await Promise.all([
+      fetchFirestoreDoc(`policyAcceptances/${encodeURIComponent(termsDocId)}`, caller.idToken).catch(() => ({ ok: false, status: 500, doc: null })),
+      fetchFirestoreDoc(`policyAcceptances/${encodeURIComponent(privacyDocId)}`, caller.idToken).catch(() => ({ ok: false, status: 500, doc: null })),
+    ]);
+
+    const writes: Array<Record<string, unknown>> = [];
+    if (!isValidPolicyAcceptanceFields(existingTerms.doc?.fields, caller.uid)) {
+      writes.push({
+        update: {
+          name: getFirestoreDocName(`policyAcceptances/${encodeURIComponent(termsDocId)}`),
+          fields: {
+            userId: toStringValue(caller.uid, 128),
+            clientName: toStringValue(clientName, 160),
+            policyId: toStringValue('TP-GEN-001', 64),
+            policyTitle: toStringValue('Terms and Conditions', 200),
+            policyVersion: toStringValue(termsVersion, 40),
+            status: toStringValue('accepted', 20),
+            event: toStringValue(event, 30),
+          },
+        },
+        currentDocument: { exists: false },
+        updateTransforms: [{ fieldPath: 'acceptedAt', setToServerValue: 'REQUEST_TIME' }],
+      });
+    }
+    if (!isValidPolicyAcceptanceFields(existingPrivacy.doc?.fields, caller.uid)) {
+      writes.push({
+        update: {
+          name: getFirestoreDocName(`policyAcceptances/${encodeURIComponent(privacyDocId)}`),
+          fields: {
+            userId: toStringValue(caller.uid, 128),
+            clientName: toStringValue(clientName, 160),
+            policyId: toStringValue('TP-GEN-002', 64),
+            policyTitle: toStringValue('Client Privacy Policy', 200),
+            policyVersion: toStringValue(privacyVersion, 40),
+            status: toStringValue('accepted', 20),
+            event: toStringValue(event, 30),
+          },
+        },
+        currentDocument: { exists: false },
+        updateTransforms: [{ fieldPath: 'acceptedAt', setToServerValue: 'REQUEST_TIME' }],
+      });
+    }
+
+    const userPolicyFields: Record<string, FirestoreValue> = {
+      termsAccepted: toBoolValue(true),
+      privacyAccepted: toBoolValue(true),
+      termsVersion: toStringValue(termsVersion, 40),
+      privacyVersion: toStringValue(privacyVersion, 40),
+      termsAcceptedAt: toStringValue(getStr(u, 'termsAcceptedAt') || nowIso, 40),
+      privacyAcceptedAt: toStringValue(getStr(u, 'privacyAcceptedAt') || nowIso, 40),
+      policyAcceptancesVerifiedAt: toStringValue(nowIso, 40),
+      emailVerified: toBoolValue(true),
+      emailVerifiedAt: toStringValue(getStr(u, 'emailVerifiedAt') || nowIso, 40),
+    };
+    writes.push({
+      update: {
+        name: getFirestoreDocName(`users/${encodeURIComponent(caller.uid)}`),
+        fields: userPolicyFields,
+      },
+      updateMask: { fieldPaths: Object.keys(userPolicyFields) },
+      currentDocument: { exists: true },
+      updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+    });
+
+    const baseUrl = getFirestoreBaseUrl();
+    const commitResp = await fetch(`${baseUrl}:commit`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${caller.idToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ writes }),
+    });
+    if (!commitResp.ok) {
+      const errText = await commitResp.text().catch(() => '');
+      res.status(commitResp.status === 403 ? 403 : 502).json({
+        recorded: false,
+        error: 'Unable to persist verified policy acceptance records right now.',
+        detail: errText.slice(0, 240),
+      });
+      return;
+    }
+
+    res.json({
+      recorded: true,
+      uid: caller.uid,
+      termsDocId,
+      privacyDocId,
+      termsVersion,
+      privacyVersion,
+      acceptedAtIso: nowIso,
+      status: 'accepted',
+    });
+  });
+
   // 2. Automatic self-activation once ALL 5 essential checks succeed (sets ACTIVE_REVIEW_PENDING only)
   app.post('/api/activation/auto-activate', async (req: Request, res: Response) => {
     const caller = await verifyFirebaseBearerToken(req);
@@ -758,10 +929,23 @@ export function registerActivationRoutes(app: Express): void {
       fields: updateFields,
     });
 
+    if (!commitRes.ok) {
+      res.status(commitRes.status === 403 ? 403 : 502).json({
+        activated: false,
+        alreadyActive: false,
+        committedOnServer: false,
+        commitStatus: commitRes.status,
+        lifecycleStatus: evalRes.lifecycleStatus,
+        failedChecks: evalRes.failedChecks,
+        error: `Activation could not be committed by the server (HTTP ${commitRes.status}). Please ensure your Terms and Privacy acceptance records are saved and try again.`,
+      });
+      return;
+    }
+
     res.json({
       activated: true,
       alreadyActive: false,
-      committedOnServer: commitRes.ok,
+      committedOnServer: true,
       commitStatus: commitRes.status,
       clientUid: caller.uid,
       lifecycleStatus: 'ACTIVE_REVIEW_PENDING',
@@ -770,7 +954,6 @@ export function registerActivationRoutes(app: Express): void {
       isRecovery,
       essentialChecks: evalRes.essentialChecks,
       postActivationChecks: evalRes.postActivationChecks,
-      ...(commitRes.ok ? {} : { commitNote: 'Server commit fell back to client-verified update under Firestore rules.' }),
     });
   });
 
@@ -953,7 +1136,7 @@ export function registerActivationRoutes(app: Express): void {
           clientUid,
           idToken: caller.idToken,
           isCallerSelf: false,
-          callerEmailVerified: true,
+          callerEmailVerified: getBool(u, 'emailVerified'),
         });
         nextLifecycle = evalRes.essentialChecks.email_verified?.passed && evalRes.essentialChecks.basic_identity?.passed && evalRes.essentialChecks.policies_accepted?.passed
           ? 'ACTIVE_REVIEW_PENDING'
@@ -972,7 +1155,7 @@ export function registerActivationRoutes(app: Express): void {
           clientUid,
           idToken: caller.idToken,
           isCallerSelf: false,
-          callerEmailVerified: true,
+          callerEmailVerified: getBool(u, 'emailVerified'),
         });
         const canActivate =
           evalRes.essentialChecks.email_verified?.passed &&
