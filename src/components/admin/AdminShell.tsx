@@ -229,7 +229,7 @@ export const ADMIN_NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'connect', label: 'TASKPAY CONNECT', icon: MessageSquare },
       { id: 'notifications', label: 'Notifications', icon: Bell },
-      { id: 'gmail', label: 'Gmail', icon: Mail },
+      { id: 'gmail', label: 'Email Centre', icon: Mail },
       { id: 'email_delivery', label: 'Email Delivery', icon: Mail, superAdminOnly: true },
     ],
   },

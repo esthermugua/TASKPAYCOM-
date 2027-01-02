@@ -1,4 +1,5 @@
 import { collection, doc, getDocs, limit, orderBy, query, serverTimestamp, setDoc } from 'firebase/firestore';
+import DOMPurify from 'dompurify';
 import { db } from './firebase';
 import type { EmailFolderId } from '../config/gmail';
 
@@ -84,6 +85,7 @@ export interface GmailMessageView {
   internalDateMs: number;
   snippet: string;
   bodyText: string;
+  htmlBody: string;
   messageIdHeader: string;
   attachments: GmailAttachmentInfo[];
 }
@@ -95,10 +97,16 @@ export interface GmailProfileInfo {
   historyId: string;
 }
 
+export interface GmailLabelColor {
+  textColor: string;
+  backgroundColor: string;
+}
+
 export interface GmailLabel {
   id: string;
   name: string;
   type: 'system' | 'user';
+  color?: GmailLabelColor;
   messagesTotal?: number;
   messagesUnread?: number;
 }
@@ -210,7 +218,30 @@ export const GMAIL_PERMISSION_DISCLOSURES: {
   },
 ];
 
-export type ExtendedFolderId = EmailFolderId | 'unread';
+export type ExtendedFolderId = EmailFolderId | 'unread' | 'snoozed';
+
+/**
+ * Strictly sanitize untrusted HTML email content with DOMPurify before rendering inside
+ * a sandboxed iframe. Strips scripts, forms, iframes, objects, and inline event handlers.
+ */
+export function sanitizeEmailHtml(html: string): string {
+  if (!html) return '';
+  const clean = DOMPurify.sanitize(html, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'form', 'input', 'button', 'textarea', 'select', 'meta', 'base', 'link'],
+    FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur', 'onsubmit', 'formaction'],
+    ADD_ATTR: ['target', 'rel'],
+    ALLOW_DATA_ATTR: false,
+  });
+  // Enforce safe link targets and wrap in a clean email document
+  const withSafeLinks = clean.replace(/<a\b([^>]*?)>/gi, (_match, attrs: string) => {
+    const cleaned = attrs
+      .replace(/\s+target\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/\s+rel\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    return `<a${cleaned} target="_blank" rel="noopener noreferrer">`;
+  });
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{margin:0;padding:16px;font-family:Inter,Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#1e293b;background:#ffffff;word-break:break-word;}img{max-width:100%;height:auto;}a{color:#2563eb;}table{max-width:100%;border-collapse:collapse;}pre{white-space:pre-wrap;font-family:monospace;}</style></head><body>${withSafeLinks}</body></html>`;
+}
 
 export function sanitizeHeaderValue(value: string): string {
   return String(value || '').replace(/[\r\n]+/g, ' ').trim();
@@ -344,6 +375,8 @@ export function parseGmailMessage(msg: GmailRawMessage, draftId?: string): Gmail
     msg.snippet ||
     '(No plain-text preview available for this message.)';
 
+  const htmlBody = htmlFallback ? sanitizeEmailHtml(htmlFallback) : '';
+
   return {
     id: msg.id,
     threadId: msg.threadId,
@@ -361,6 +394,7 @@ export function parseGmailMessage(msg: GmailRawMessage, draftId?: string): Gmail
     internalDateMs,
     snippet: msg.snippet || '',
     bodyText,
+    htmlBody,
     messageIdHeader: getHeader(headers, 'Message-ID'),
     attachments,
   };
@@ -373,6 +407,7 @@ function buildMimeRaw(params: {
   bcc?: string;
   subject: string;
   body: string;
+  htmlBody?: string;
   inReplyTo?: string;
   attachments?: GmailOutgoingAttachment[];
 }): string {
@@ -391,20 +426,58 @@ function buildMimeRaw(params: {
   }
 
   const atts = (params.attachments || []).filter((a) => a.contentBase64 && a.filename);
-  let mime = '';
-  if (atts.length === 0) {
-    headers.push('Content-Type: text/plain; charset="UTF-8"');
-    headers.push('Content-Transfer-Encoding: base64');
-    mime = `${headers.join('\r\n')}\r\n\r\n${encodeBase64Utf8(params.body)}`;
-  } else {
-    const boundary = `taskpay_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-    headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`);
-    const parts: string[] = [
-      `--${boundary}`,
+  const hasHtml = Boolean(params.htmlBody && params.htmlBody.trim());
+  const altBoundary = `taskpay_alt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
+
+  const buildAlternativeBody = (includeHeaders: boolean): string[] => {
+    if (!hasHtml) {
+      return includeHeaders
+        ? [
+            'Content-Type: text/plain; charset="UTF-8"',
+            'Content-Transfer-Encoding: base64',
+            '',
+            encodeBase64Utf8(params.body),
+          ]
+        : [encodeBase64Utf8(params.body)];
+    }
+    const cleanHtml = DOMPurify.sanitize(params.htmlBody || '', {
+      USE_PROFILES: { html: true },
+      FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form'],
+      ALLOW_DATA_ATTR: false,
+    });
+    const out: string[] = [
+      `Content-Type: multipart/alternative; boundary="${altBoundary}"`,
+      '',
+      `--${altBoundary}`,
       'Content-Type: text/plain; charset="UTF-8"',
       'Content-Transfer-Encoding: base64',
       '',
       encodeBase64Utf8(params.body),
+      `--${altBoundary}`,
+      'Content-Type: text/html; charset="UTF-8"',
+      'Content-Transfer-Encoding: base64',
+      '',
+      encodeBase64Utf8(cleanHtml),
+      `--${altBoundary}--`,
+    ];
+    return out;
+  };
+
+  let mime = '';
+  if (atts.length === 0) {
+    if (!hasHtml) {
+      headers.push('Content-Type: text/plain; charset="UTF-8"');
+      headers.push('Content-Transfer-Encoding: base64');
+      mime = `${headers.join('\r\n')}\r\n\r\n${encodeBase64Utf8(params.body)}`;
+    } else {
+      mime = `${headers.join('\r\n')}\r\n${buildAlternativeBody(true).join('\r\n')}`;
+    }
+  } else {
+    const boundary = `taskpay_mix_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`);
+    const parts: string[] = [
+      `--${boundary}`,
+      ...buildAlternativeBody(true),
     ];
     for (const att of atts) {
       const safeMime = /^[a-zA-Z0-9.+\-]+\/[a-zA-Z0-9.+\-]+$/.test(att.mimeType)
@@ -546,6 +619,7 @@ export async function listGmailMessages(
     all_inboxes: 'in:inbox',
     inbox: 'in:inbox',
     unread: 'is:unread',
+    snoozed: 'in:snoozed',
     sent: 'in:sent',
     starred: 'is:starred',
     important: 'is:important',
@@ -626,6 +700,7 @@ export async function sendGmailMessage(
     bcc?: string;
     subject: string;
     body: string;
+    htmlBody?: string;
     threadId?: string;
     inReplyTo?: string;
     attachments?: GmailOutgoingAttachment[];
@@ -648,6 +723,7 @@ export async function createGmailDraft(
     bcc?: string;
     subject: string;
     body: string;
+    htmlBody?: string;
     threadId?: string;
     inReplyTo?: string;
     attachments?: GmailOutgoingAttachment[];
@@ -670,6 +746,7 @@ export async function updateGmailDraft(
     bcc?: string;
     subject: string;
     body: string;
+    htmlBody?: string;
     threadId?: string;
     inReplyTo?: string;
     attachments?: GmailOutgoingAttachment[];
@@ -721,6 +798,48 @@ export async function permanentlyDeleteGmailMessage(token: string, messageId: st
   await gmailFetch(token, `/messages/${encodeURIComponent(messageId)}`, { method: 'DELETE' });
 }
 
+export async function bulkModifyGmailMessages(
+  token: string,
+  messageIds: string[],
+  addLabelIds: string[],
+  removeLabelIds: string[],
+): Promise<{ succeeded: number; failed: number; errors: string[] }> {
+  let succeeded = 0;
+  let failed = 0;
+  const errors: string[] = [];
+  for (const id of messageIds) {
+    try {
+      await modifyGmailMessage(token, id, addLabelIds, removeLabelIds);
+      succeeded += 1;
+    } catch (err) {
+      failed += 1;
+      errors.push(err instanceof Error ? err.message : `Failed on ${id}`);
+      if (err instanceof GmailApiError && err.kind === 'expired') throw err;
+    }
+  }
+  return { succeeded, failed, errors };
+}
+
+export async function bulkTrashGmailMessages(
+  token: string,
+  messageIds: string[],
+): Promise<{ succeeded: number; failed: number; errors: string[] }> {
+  let succeeded = 0;
+  let failed = 0;
+  const errors: string[] = [];
+  for (const id of messageIds) {
+    try {
+      await trashGmailMessage(token, id);
+      succeeded += 1;
+    } catch (err) {
+      failed += 1;
+      errors.push(err instanceof Error ? err.message : `Failed on ${id}`);
+      if (err instanceof GmailApiError && err.kind === 'expired') throw err;
+    }
+  }
+  return { succeeded, failed, errors };
+}
+
 export async function listGmailLabels(token: string): Promise<GmailLabel[]> {
   const data = await gmailFetch<{ labels?: GmailLabel[] }>(token, '/labels');
   const userLabels = (data.labels || []).filter((l) => l.type === 'user');
@@ -728,22 +847,33 @@ export async function listGmailLabels(token: string): Promise<GmailLabel[]> {
   return userLabels;
 }
 
-export async function createGmailLabel(token: string, name: string): Promise<GmailLabel> {
+export async function createGmailLabel(
+  token: string,
+  name: string,
+  color?: GmailLabelColor,
+): Promise<GmailLabel> {
   return gmailFetch<GmailLabel>(token, '/labels', {
     method: 'POST',
     body: {
       name: sanitizeHeaderValue(name).slice(0, 60),
       labelListVisibility: 'labelShow',
       messageListVisibility: 'show',
+      ...(color ? { color } : {}),
     },
   });
 }
 
-export async function updateGmailLabel(token: string, labelId: string, name: string): Promise<GmailLabel> {
+export async function updateGmailLabel(
+  token: string,
+  labelId: string,
+  name: string,
+  color?: GmailLabelColor,
+): Promise<GmailLabel> {
   return gmailFetch<GmailLabel>(token, `/labels/${encodeURIComponent(labelId)}`, {
     method: 'PATCH',
     body: {
       name: sanitizeHeaderValue(name).slice(0, 60),
+      ...(color ? { color } : {}),
     },
   });
 }

@@ -85,7 +85,7 @@ import { AdminReports } from './components/admin/AdminReports';
 import { TeamManagement } from './components/admin/TeamManagement';
 import { NotificationsView } from './components/shared/NotificationsView';
 import { ProfileSecurityView } from './components/shared/ProfileSecurityView';
-import { GmailSupportView } from './components/shared/GmailSupportView';
+import { UnifiedEmailCentre } from './components/email/UnifiedEmailCentre';
 import { Toast, type ToastMessage } from './components/Toast';
 
 function normalizePath(raw: string): string {
@@ -899,14 +899,20 @@ function AppInner() {
             <NotificationsView onToast={showToast} canBroadcast={true} />
           )}
           {adminTab === 'gmail' && (
-            <GmailSupportView
+            <UnifiedEmailCentre
               onToast={showToast}
-              title="Super Admin Gmail Support"
-              subtitle="Connect your authorized Google account to manage executive and escalated support emails."
+              initialSection="mailbox"
+              title="TASKPAY.COM Email Centre"
+              subtitle="Full Gmail mailbox and automated client email management."
             />
           )}
           {adminTab === 'email_delivery' && (
-            <CommsAndSupport initialSection="email_delivery" onToast={showToast} />
+            <UnifiedEmailCentre
+              onToast={showToast}
+              initialSection="delivery"
+              title="TASKPAY.COM Email Centre"
+              subtitle="Automated email delivery monitoring, failure logs, and retry queue."
+            />
           )}
 
           {/* ORGANIZATION */}

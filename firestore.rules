@@ -2446,6 +2446,30 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
+
+    // Unified Email Centre (admin/super-admin only; never stores OAuth tokens)
+    match /emailAutomations/{ruleId} {
+      allow get, list, create, update: if isAdminOrAbove() && isValidId(ruleId);
+      allow delete: if isSuperAdmin() && isValidId(ruleId);
+    }
+
+    match /emailAutomationTemplates/{templateId} {
+      allow get, list, create, update, delete: if isAdminOrAbove() && isValidId(templateId);
+    }
+
+    match /emailContactGroups/{groupId} {
+      allow get, list, create, update, delete: if isAdminOrAbove() && isValidId(groupId);
+    }
+
+    match /emailCampaigns/{campaignId} {
+      allow get, list, create, update: if isAdminOrAbove() && isValidId(campaignId);
+      allow delete: if isSuperAdmin() && isValidId(campaignId);
+    }
+
+    match /emailSenderSettings/{docId} {
+      allow get, list, create, update: if isAdminOrAbove() && isValidId(docId);
+      allow delete: if false;
+    }
   }
 }
 

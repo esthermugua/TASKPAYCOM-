@@ -68,7 +68,7 @@ import { StatusLabel } from '../StatusLabel';
 import { AdminFinance } from './AdminFinance';
 import { AdminReports } from './AdminReports';
 import { NotificationsView } from '../shared/NotificationsView';
-import { GmailSupportView } from '../shared/GmailSupportView';
+import { UnifiedEmailCentre } from '../email/UnifiedEmailCentre';
 import { ClientActivationManagement } from './ClientActivationManagement';
 import { ManualPaymentsAdmin } from './ManualPaymentsAdmin';
 
@@ -1304,10 +1304,11 @@ export function AdminWorkplace({
           )}
 
           {tab === 'gmail' && (
-            <GmailSupportView
+            <UnifiedEmailCentre
               onToast={onToast}
-              title="Admin Gmail Support"
-              subtitle="Connect your authorized Google account to manage client inquiries via Gmail."
+              initialSection="mailbox"
+              title="Admin Email Centre"
+              subtitle="Connect your authorized Google account to manage client inquiries and automated emails."
             />
           )}
 

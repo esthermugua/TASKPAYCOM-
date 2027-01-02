@@ -12,6 +12,7 @@ import {
 } from './server-membership-referral';
 import { registerActivationRoutes } from './server-activation';
 import { registerManualPaymentRoutes } from './server-manual-payments';
+import { registerEmailEngineRoutes } from './server-email-engine';
 import {
   getFirebaseConfigSource,
   getFirebaseProjectId,
@@ -100,6 +101,9 @@ export function createApp() {
 
   // Manual Payment Submission, Duplicate Detection & Admin Verification Engine (ALL payments are manual)
   registerManualPaymentRoutes(app);
+
+  // Automated TASKPAY Email Engine (Templates, Manual-Approval Guard, Campaigns, Delivery Logs & Retry)
+  registerEmailEngineRoutes(app);
 
   // Neon PostgreSQL Authoritative Financial Ledger & Health Check Routes
   registerNeonFinanceRoutes(app);
